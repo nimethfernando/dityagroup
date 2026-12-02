@@ -64,6 +64,13 @@ export async function GET(
     const resolved = await params;
     slug = Array.isArray(resolved.slug) ? resolved.slug.join('/') : (resolved.slug || '');
 
+    if (slug.startsWith('admin_')) {
+      return NextResponse.json(
+        { success: false, message: 'Protected system namespace' },
+        { status: 403 }
+      );
+    }
+
     // 1. Check if it's a built-in page defined in PAGE_DEFINITIONS or DEFAULT_PAGE_CONTENTS
     const pageDef = PAGE_DEFINITIONS.find((p) => p.slug === slug);
     const fallback = (DEFAULT_PAGE_CONTENTS as Record<string, unknown>)[slug];
@@ -190,6 +197,13 @@ export async function PUT(
     const resolved = await params;
     const slug = Array.isArray(resolved.slug) ? resolved.slug.join('/') : (resolved.slug || '');
 
+    if (slug.startsWith('admin_')) {
+      return NextResponse.json(
+        { success: false, message: 'Protected system namespace' },
+        { status: 403 }
+      );
+    }
+
     const body = await req.json();
     const { content, title, category } = body;
 
@@ -310,6 +324,13 @@ export async function DELETE(
 
     const resolved = await params;
     const slug = Array.isArray(resolved.slug) ? resolved.slug.join('/') : (resolved.slug || '');
+
+    if (slug.startsWith('admin_')) {
+      return NextResponse.json(
+        { success: false, message: 'Protected system namespace' },
+        { status: 403 }
+      );
+    }
 
     const pageDef = PAGE_DEFINITIONS.find((p) => p.slug === slug);
 

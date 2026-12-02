@@ -67,9 +67,9 @@ export async function GET(req: NextRequest) {
 
     const builtInSlugs = new Set(PAGE_DEFINITIONS.map((p) => p.slug));
 
-    // Dynamically added custom sub-pages
+    // Dynamically added custom sub-pages (exclude internal admin_* system records)
     const customPages = savedRecords
-      .filter((r) => !builtInSlugs.has(r.slug) && r.slug !== 'admin_security')
+      .filter((r) => !builtInSlugs.has(r.slug) && !r.slug.startsWith('admin_'))
       .map((r) => {
         let category = 'Services Sub-Page';
         try {

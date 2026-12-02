@@ -20,6 +20,7 @@ import {
   Tag,
   Filter,
   X,
+  Sparkles,
 } from 'lucide-react';
 
 interface BlogItem {
@@ -300,7 +301,7 @@ export default function AdminBlogsPage() {
             </p>
           </div>
 
-          <div className="flex items-center space-x-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <Link
               href="/blog"
               target="_blank"
@@ -308,6 +309,14 @@ export default function AdminBlogsPage() {
             >
               <span>View Public Blog</span>
               <ExternalLink className="w-3.5 h-3.5" />
+            </Link>
+
+            <Link
+              href="/admin/ai"
+              className="px-4 py-2.5 bg-[#041614] hover:bg-[#0D2622] text-emerald-300 border border-emerald-500/30 rounded-asymmetric text-xs font-bold flex items-center space-x-1.5 shadow-md transition-colors cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Generate with AI</span>
             </Link>
 
             <button

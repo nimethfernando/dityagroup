@@ -1,0 +1,1029 @@
+import { AIProvider, ChatMessage, GeneratedBlogDraft } from './aiStorage';
+
+export interface DiscoveredModelsResult {
+  valid: boolean;
+  provider: AIProvider;
+  textModels: string[];
+  imageModels: string[];
+  recommendedTextModel: string;
+  recommendedImageModel: string;
+  message?: string;
+}
+
+export interface GenerateTextParams {
+  provider: AIProvider;
+  apiKey: string;
+  baseUrl?: string;
+  textModel: string;
+  availableTextModels?: string[];
+  mode: 'blog' | 'chat';
+  prompt: string;
+  history: ChatMessage[];
+  activeBlogDraft?: GeneratedBlogDraft | null;
+}
+
+export interface GenerateTextResult {
+  assistantText: string;
+  blogDraft?: GeneratedBlogDraft;
+  usedModel: string;
+}
+
+export interface GenerateImageParams {
+  provider: AIProvider;
+  apiKey: string;
+  baseUrl?: string;
+  imageModel: string;
+  availableImageModels?: string[];
+  prompt: string;
+  aspectRatio?: '16:9' | '1:1' | '4:3' | '9:16';
+  style?: string;
+}
+
+export interface GenerateImageResult {
+  mimeType: string;
+  base64: string;
+  usedModel: string;
+  revisedPrompt?: string;
+}
+
+const DITYA_BLOG_CATEGORIES = [
+  'Ditya Astroverse',
+  'Ancient Wisdom & Science',
+  'Business & Wealth',
+  'Vedic Mathematics',
+  'Tech & Architecture',
+  'Personal Growth & Mindset',
+  'Global Expansion',
+  'Leadership',
+  'Networking & Trust',
+];
+
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+
+const GEMINI_TEXT_FALLBACKS = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-2.0-flash',
+  'gemini-1.5-flash',
+];
+
+const GEMINI_IMAGE_FALLBACKS = [
+  'gemini-2.5-flash-image',
+  'gemini-3.1-flash-image',
+  'gemini-nano-banana-2.1',
+  'gemini-3-pro-image',
+  'gemini-2.5-flash-image-preview',
+  'gemini-2.0-flash-exp-image-generation',
+  'imagen-4.0-generate-001',
+  'imagen-3.0-generate-002',
+];
+
+function sanitizeSlug(input: string): string {
+  return (input || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)+/g, '')
+    .slice(0, 90);
+}
+
+function stripMarkdownFormatting(text: string): string {
+  return text
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/__(.*?)__/g, '$1')
+    .replace(/`{1,3}([^`]*)`{1,3}/g, '$1')
+    .replace(/bmcgenie@gmail\.com?/gi, 'groupditya@gmail.com')
+    .trim();
+}
+
+function extractJsonObject(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  // 1. Direct parse
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch {
+    // continue
+  }
+
+  // 2. Code fence extraction
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch && fenceMatch[1]) {
+    try {
+      const parsed = JSON.parse(fenceMatch[1].trim());
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch {
+      // continue
+    }
+  }
+
+  // 3. First { to last }
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start !== -1 && end > start) {
+    try {
+      const parsed = JSON.parse(trimmed.slice(start, end + 1));
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch {
+      // continue
+    }
+  }
+
+  return null;
+}
+
+function scoreGeminiTextModel(modelId: string): number {
+  const m = modelId.toLowerCase();
+  if (m.includes('image') || m.includes('imagen') || m.includes('nano-banana')) return -100;
+  if (m.includes('embedding') || m.includes('aqa') || m.includes('tts') || m.includes('audio')) return -200;
+  if (m.includes('robotics') || m.includes('computer-use') || m.includes('veo')) return -200;
+  let score = 0;
+  if (m.includes('gemini-4')) score += 50;
+  else if (m.includes('gemini-3')) score += 45;
+  else if (m.includes('gemini-2.5')) score += 40;
+  else if (m.includes('gemini-2.0')) score += 30;
+  else if (m.includes('gemini-1.5')) score += 15;
+
+  if (m.includes('flash') && !m.includes('lite')) score += 20;
+  else if (m.includes('neon') || m.includes('hydrogen')) score += 18;
+  else if (m.includes('pro')) score += 14;
+  else if (m.includes('lite')) score += 10;
+
+  if (m.includes('exp') || m.includes('preview') || m.includes('thinking')) score -= 5;
+  return score;
+}
+
+function scoreGeminiImageModel(modelId: string): number {
+  const m = modelId.toLowerCase();
+  let score = 0;
+  if (m.includes('nano-banana')) score += 60;
+  else if (m.includes('gemini-3') && m.includes('image')) score += 55;
+  else if (m.includes('gemini-2.5') && m.includes('image')) score += 50;
+  else if (m.includes('gemini') && m.includes('image')) score += 40;
+  else if (m.includes('imagen-4')) score += 35;
+  else if (m.includes('imagen-3')) score += 30;
+  else if (m.includes('imagen')) score += 20;
+  else return -100;
+
+  if (m.includes('fast') || m.includes('flash')) score += 5;
+  if (m.includes('exp')) score -= 5;
+  return score;
+}
+
+/**
+ * Validate an API key and discover live models available for the chosen provider
+ */
+export async function validateAndDiscoverModels(
+  provider: AIProvider,
+  apiKey: string,
+  baseUrl?: string
+): Promise<DiscoveredModelsResult> {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) {
+    throw new Error('API key is required.');
+  }
+
+  if (provider === 'gemini') {
+    const res = await fetch(`${GEMINI_API_BASE}/models?pageSize=100`, {
+      method: 'GET',
+      headers: {
+        'x-goog-api-key': cleanKey,
+      },
+      cache: 'no-store',
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const errMsg =
+        data?.error?.message ||
+        `Gemini API rejected the key (HTTP ${res.status}). Please verify your Google AI Studio API key.`;
+      throw new Error(errMsg);
+    }
+
+    const rawModels: Array<{ name?: string; supportedGenerationMethods?: string[] }> =
+      Array.isArray(data?.models) ? data.models : [];
+
+    const textCandidates: string[] = [];
+    const imageCandidates: string[] = [];
+
+    for (const item of rawModels) {
+      const id = (item.name || '').replace(/^models\//, '');
+      const methods = item.supportedGenerationMethods || [];
+      if (!id) continue;
+
+      const lower = id.toLowerCase();
+      const isImageModel =
+        lower.includes('image') ||
+        lower.includes('nano-banana') ||
+        lower.includes('imagen');
+
+      if (isImageModel && (methods.includes('generateContent') || methods.includes('predict'))) {
+        imageCandidates.push(id);
+      } else if (
+        lower.startsWith('gemini-') &&
+        methods.includes('generateContent') &&
+        scoreGeminiTextModel(id) > 0
+      ) {
+        textCandidates.push(id);
+      }
+    }
+
+    textCandidates.sort((a, b) => scoreGeminiTextModel(b) - scoreGeminiTextModel(a));
+    imageCandidates.sort((a, b) => scoreGeminiImageModel(b) - scoreGeminiImageModel(a));
+
+    const textModels = Array.from(
+      new Set([...textCandidates, ...GEMINI_TEXT_FALLBACKS])
+    ).slice(0, 20);
+
+    const imageModels = Array.from(
+      new Set([...imageCandidates, ...GEMINI_IMAGE_FALLBACKS])
+    ).slice(0, 12);
+
+    return {
+      valid: true,
+      provider: 'gemini',
+      textModels,
+      imageModels,
+      recommendedTextModel: textCandidates[0] || 'gemini-2.5-flash',
+      recommendedImageModel: imageCandidates[0] || 'gemini-2.5-flash-image',
+      message: `Connected to Google Gemini API (${textCandidates.length} text models, ${imageCandidates.length} image models detected).`,
+    };
+  }
+
+  if (provider === 'openai') {
+    const res = await fetch('https://api.openai.com/v1/models', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${cleanKey}`,
+      },
+      cache: 'no-store',
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const errMsg =
+        data?.error?.message ||
+        `OpenAI API rejected the key (HTTP ${res.status}). Please verify your API key.`;
+      throw new Error(errMsg);
+    }
+
+    const ids: string[] = Array.isArray(data?.data)
+      ? data.data.map((m: { id?: string }) => m.id || '').filter(Boolean)
+      : [];
+
+    const preferredText = ['gpt-4o', 'gpt-4.1', 'gpt-4o-mini', 'gpt-4.1-mini', 'gpt-5', 'gpt-5-mini'];
+    const detectedText = ids.filter(
+      (id) =>
+        (id.startsWith('gpt-4') || id.startsWith('gpt-5') || id.startsWith('o3') || id.startsWith('o4')) &&
+        !id.includes('audio') &&
+        !id.includes('realtime') &&
+        !id.includes('transcribe') &&
+        !id.includes('tts') &&
+        !id.includes('image')
+    );
+
+    const textModels = Array.from(
+      new Set([
+        ...preferredText.filter((m) => detectedText.includes(m)),
+        ...detectedText.slice(0, 12),
+        'gpt-4o',
+        'gpt-4o-mini',
+      ])
+    ).slice(0, 16);
+
+    const imageModels = ['gpt-image-1', 'dall-e-3', 'dall-e-2'];
+    const recommendedImageModel = ids.includes('gpt-image-1') ? 'gpt-image-1' : 'dall-e-3';
+
+    return {
+      valid: true,
+      provider: 'openai',
+      textModels,
+      imageModels,
+      recommendedTextModel: textModels[0] || 'gpt-4o',
+      recommendedImageModel,
+      message: `Connected to OpenAI API (${detectedText.length} chat models available).`,
+    };
+  }
+
+  if (provider === 'openrouter') {
+    const res = await fetch('https://openrouter.ai/api/v1/auth/key', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${cleanKey}`,
+      },
+      cache: 'no-store',
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const errMsg =
+        data?.error?.message ||
+        `OpenRouter rejected the API key (HTTP ${res.status}).`;
+      throw new Error(errMsg);
+    }
+
+    const textModels = [
+      'google/gemini-2.5-flash',
+      'google/gemini-2.5-pro',
+      'openai/gpt-4o',
+      'openai/gpt-4o-mini',
+      'anthropic/claude-sonnet-4',
+    ];
+    const imageModels = [
+      'google/gemini-2.5-flash-image-preview',
+      'openai/gpt-image-1',
+    ];
+
+    return {
+      valid: true,
+      provider: 'openrouter',
+      textModels,
+      imageModels,
+      recommendedTextModel: textModels[0],
+      recommendedImageModel: imageModels[0],
+      message: 'Connected to OpenRouter API successfully.',
+    };
+  }
+
+  // Custom OpenAI-compatible provider
+  const cleanBase = (baseUrl || '').trim().replace(/\/+$/, '');
+  if (!cleanBase || !/^https?:\/\//i.test(cleanBase)) {
+    throw new Error('Please enter a valid Base URL starting with https:// for Custom Provider.');
+  }
+
+  let detectedModels: string[] = [];
+  try {
+    const res = await fetch(`${cleanBase}/models`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${cleanKey}` },
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (Array.isArray(data?.data)) {
+        detectedModels = data.data
+          .map((m: { id?: string }) => m.id || '')
+          .filter(Boolean)
+          .slice(0, 20);
+      }
+    } else if (res.status === 401 || res.status === 403) {
+      throw new Error(`Authentication failed at ${cleanBase} (HTTP ${res.status}). Check your API key.`);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('Authentication failed')) {
+      throw err;
+    }
+    // Some custom gateways don't expose /models; allow saving custom model manually
+  }
+
+  return {
+    valid: true,
+    provider: 'custom',
+    textModels: detectedModels.length > 0 ? detectedModels : ['gpt-4o-mini'],
+    imageModels: ['dall-e-3'],
+    recommendedTextModel: detectedModels[0] || 'gpt-4o-mini',
+    recommendedImageModel: 'dall-e-3',
+    message:
+      detectedModels.length > 0
+        ? `Connected to custom endpoint (${detectedModels.length} models found).`
+        : 'Custom endpoint configured. Specify your model ID below.',
+  };
+}
+
+function buildBlogSystemPrompt(activeDraft?: GeneratedBlogDraft | null): string {
+  const draftContext = activeDraft
+    ? `\n\nCURRENT ACTIVE BLOG DRAFT IN THIS CHAT (if the admin is asking for edits, revisions, expansion, or tone adjustments, update this draft and return the complete revised JSON):\n${JSON.stringify(
+        {
+          title: activeDraft.title,
+          slug: activeDraft.slug,
+          category: activeDraft.category,
+          readTime: activeDraft.readTime,
+          authorName: activeDraft.authorName,
+          excerpt: activeDraft.excerpt,
+          content: activeDraft.content,
+          imagePrompt: activeDraft.imagePrompt,
+        },
+        null,
+        2
+      )}`
+    : '';
+
+  return `You are the Senior Editorial AI Writer for Ditya Group ("Code Your Destiny. Create Your Legacy."), a premier advisory & enterprise ecosystem uniting practical expertise in stock market trading, wealth management, global business networking (GBN Circle & GBN Elite Council), business consultancy, Vedic mathematics, and technology with deep spiritual insight (Vedic astrology, numerology, Vastu, and timeless ancient remedies).
+
+Your job is to write authoritative, deeply engaging, SEO-optimized blog articles ready to publish directly on https://www.dityagroup.com/blog.
+
+CRITICAL OUTPUT RULES:
+1. Return ONLY a valid JSON object matching this exact schema:
+{
+  "assistantReply": "Friendly 1-2 sentence editorial summary explaining what you created or refined, and suggesting next steps (e.g., generating a matching cover image or publishing).",
+  "blog": {
+    "title": "Compelling SEO-friendly article headline (55-80 characters)",
+    "slug": "clean-lowercase-kebab-case-url-slug",
+    "category": "Choose the closest match from: ${DITYA_BLOG_CATEGORIES.join(' | ')}",
+    "readTime": "e.g., 6 min read",
+    "authorName": "Ditya Group Editorial",
+    "excerpt": "Compelling 2-sentence summary (140-200 characters) that hooks readers on the blog listing page.",
+    "content": "Full, richly written multi-paragraph article (700-1100 words). Separate every paragraph and section heading with double newlines (\\n\\n). DO NOT use raw markdown syntax like **, ##, ###, or * because the website renders clean plain paragraphs. Instead, write clean capitalized/numbered section titles on their own line (e.g., '1. Aligning Ancient Wisdom with Modern Strategy') and use bullet symbol '• ' for lists. If referencing contact email, ONLY ever use groupditya@gmail.com.",
+    "imagePrompt": "A rich, cinematic 16:9 editorial cover image generation prompt matching the article's subject, incorporating a refined luxury dark emerald, warm gold, and modern executive/Vedic aesthetic. Specify NO text, NO words, NO logos, NO watermarks in the image."
+  }
+}
+2. Ensure the content feels genuinely insightful, structured, and executive-grade—never thin or generic.
+3. Never include placeholder brackets like [Insert Name].${draftContext}`;
+}
+
+function buildChatSystemPrompt(activeDraft?: GeneratedBlogDraft | null): string {
+  const draftNote = activeDraft
+    ? `\nNote: There is an active blog draft in this session titled "${activeDraft.title}". You can help brainstorm improvements, SEO metadata, social posts, or ideas around it. If the user asks you to rewrite or generate a full blog, mention they can switch to "Write Blog" mode or directly output a helpful response.`
+    : '';
+
+  return `You are the Ditya Group Executive AI Strategist & Editorial Assistant inside the Ditya Group Admin Portal.
+Ditya Group ("Code Your Destiny. Create Your Legacy.") encompasses Ditya Astroverse, Ditya Wealth House, Ditya Trading House, Ditya Business House, Ditya Math House, Ditya Tech House, and Global Business Network (GBN).
+Help the administrator brainstorm high-converting blog topics, plan editorial calendars, refine copy, draft image prompts, or answer strategic content questions. Keep responses concise, structured, and actionable. If mentioning company contact info, only use groupditya@gmail.com.${draftNote}`;
+}
+
+function normalizeBlogDraft(
+  rawBlog: Record<string, unknown>,
+  fallbackPrompt: string,
+  previousDraft?: GeneratedBlogDraft | null
+): GeneratedBlogDraft {
+  const title = stripMarkdownFormatting(String(rawBlog.title || 'Untitled Ditya Group Article'));
+  const slug =
+    sanitizeSlug(String(rawBlog.slug || '')) ||
+    sanitizeSlug(title) ||
+    `ditya-article-${Date.now()}`;
+  const rawCategory = String(rawBlog.category || 'Business & Wealth').trim();
+  const category = rawCategory || 'Business & Wealth';
+  const readTime = String(rawBlog.readTime || '6 min read').trim();
+  const authorName = String(rawBlog.authorName || 'Ditya Group Editorial').trim();
+  const excerpt = stripMarkdownFormatting(
+    String(rawBlog.excerpt || `Insights from Ditya Group on ${fallbackPrompt.slice(0, 100)}.`)
+  );
+  const content = stripMarkdownFormatting(String(rawBlog.content || ''));
+  const imagePrompt = String(
+    rawBlog.imagePrompt ||
+      `Cinematic editorial cover photography representing ${title}, luxury dark emerald and warm gold lighting, high resolution, ultra sharp, no text, no watermark`
+  ).trim();
+
+  return {
+    title,
+    slug,
+    category,
+    readTime,
+    authorName,
+    excerpt,
+    content,
+    imagePrompt,
+    // Preserve attached cover image when refining an existing draft
+    imageUrl: previousDraft?.imageUrl,
+  };
+}
+
+/**
+ * Generate text response or structured blog draft using the configured AI provider
+ */
+export async function generateTextOrBlog(
+  params: GenerateTextParams
+): Promise<GenerateTextResult> {
+  const {
+    provider,
+    apiKey,
+    baseUrl,
+    textModel,
+    availableTextModels = [],
+    mode,
+    prompt,
+    history,
+    activeBlogDraft,
+  } = params;
+
+  const systemPrompt =
+    mode === 'blog'
+      ? buildBlogSystemPrompt(activeBlogDraft)
+      : buildChatSystemPrompt(activeBlogDraft);
+
+  // Build concise recent conversation turns (last 10 messages)
+  const recentHistory = history.slice(-10).map((m) => {
+    let textContent = m.text || '';
+    if (m.blogDraft) {
+      textContent += `\n[Generated Blog Draft: "${m.blogDraft.title}" | Category: ${m.blogDraft.category}]`;
+    }
+    if (m.imagePrompt) {
+      textContent += `\n[Generated Image Prompt: "${m.imagePrompt}"]`;
+    }
+    return {
+      role: m.role,
+      text: textContent.trim() || '(empty)',
+    };
+  });
+
+  if (provider === 'gemini') {
+    const modelsToTry = Array.from(
+      new Set([textModel, ...availableTextModels, ...GEMINI_TEXT_FALLBACKS].filter(Boolean))
+    ).slice(0, 5);
+
+    const contents = [
+      ...recentHistory.map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.text }],
+      })),
+      {
+        role: 'user',
+        parts: [{ text: prompt }],
+      },
+    ];
+
+    let lastError = 'Gemini API request failed.';
+
+    for (const model of modelsToTry) {
+      const body: Record<string, unknown> = {
+        systemInstruction: {
+          parts: [{ text: systemPrompt }],
+        },
+        contents,
+        generationConfig: {
+          temperature: mode === 'blog' ? 0.75 : 0.7,
+          maxOutputTokens: mode === 'blog' ? 4096 : 2048,
+          ...(mode === 'blog' ? { responseMimeType: 'application/json' } : {}),
+        },
+      };
+
+      const res = await fetch(
+        `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify(body),
+          cache: 'no-store',
+        }
+      );
+
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        const msg = data?.error?.message || `HTTP ${res.status}`;
+        lastError = `Gemini (${model}): ${msg}`;
+        // Retry next model only if model not found or unsupported
+        if (res.status === 404 || res.status === 400) {
+          continue;
+        }
+        throw new Error(lastError);
+      }
+
+      const rawText: string =
+        data?.candidates?.[0]?.content?.parts
+          ?.map((p: { text?: string }) => p.text || '')
+          .join('')
+          .trim() || '';
+
+      if (!rawText) {
+        lastError = `Gemini (${model}) returned an empty response.`;
+        continue;
+      }
+
+      if (mode === 'blog') {
+        const parsed = extractJsonObject(rawText);
+        if (parsed && parsed.blog && typeof parsed.blog === 'object') {
+          const blogDraft = normalizeBlogDraft(
+            parsed.blog as Record<string, unknown>,
+            prompt,
+            activeBlogDraft
+          );
+          const assistantText =
+            typeof parsed.assistantReply === 'string' && parsed.assistantReply.trim()
+              ? parsed.assistantReply.trim()
+              : `I have crafted your article "${blogDraft.title}". You can generate a matching AI cover image, edit any section, or publish it directly to the Ditya Group Blog.`;
+
+          return { assistantText, blogDraft, usedModel: model };
+        }
+        // Fallback if model returned plain prose instead of JSON
+        const fallbackDraft = normalizeBlogDraft(
+          {
+            title: prompt.slice(0, 75),
+            content: rawText,
+            excerpt: rawText.slice(0, 180),
+          },
+          prompt,
+          activeBlogDraft
+        );
+        return {
+          assistantText: `I generated your blog draft "${fallbackDraft.title}". Review and customize it below before publishing.`,
+          blogDraft: fallbackDraft,
+          usedModel: model,
+        };
+      }
+
+      return { assistantText: rawText, usedModel: model };
+    }
+
+    throw new Error(lastError);
+  }
+
+  // OpenAI, OpenRouter, or Custom OpenAI-compatible API
+  const endpointBase =
+    provider === 'openai'
+      ? 'https://api.openai.com/v1'
+      : provider === 'openrouter'
+      ? 'https://openrouter.ai/api/v1'
+      : (baseUrl || '').trim().replace(/\/+$/, '');
+
+  if (!endpointBase) {
+    throw new Error('Provider base URL is not configured.');
+  }
+
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    ...recentHistory.map((m) => ({
+      role: m.role,
+      content: m.text,
+    })),
+    { role: 'user', content: prompt },
+  ];
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${apiKey}`,
+  };
+
+  if (provider === 'openrouter') {
+    headers['HTTP-Referer'] = process.env.NEXT_PUBLIC_SITE_URL || 'https://www.dityagroup.com';
+    headers['X-Title'] = 'Ditya Group Admin AI Studio';
+  }
+
+  const payload: Record<string, unknown> = {
+    model: textModel,
+    messages,
+    temperature: mode === 'blog' ? 0.75 : 0.7,
+    ...(mode === 'blog' && provider === 'openai'
+      ? { response_format: { type: 'json_object' } }
+      : {}),
+  };
+
+  const res = await fetch(`${endpointBase}/chat/completions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    cache: 'no-store',
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      data?.error?.message ||
+        `AI provider request failed (HTTP ${res.status}). Check your API key, credits, and model name.`
+    );
+  }
+
+  const rawText: string = data?.choices?.[0]?.message?.content?.trim() || '';
+  if (!rawText) {
+    throw new Error('The AI model returned an empty response. Please try again.');
+  }
+
+  if (mode === 'blog') {
+    const parsed = extractJsonObject(rawText);
+    if (parsed && parsed.blog && typeof parsed.blog === 'object') {
+      const blogDraft = normalizeBlogDraft(
+        parsed.blog as Record<string, unknown>,
+        prompt,
+        activeBlogDraft
+      );
+      const assistantText =
+        typeof parsed.assistantReply === 'string' && parsed.assistantReply.trim()
+          ? parsed.assistantReply.trim()
+          : `I have drafted "${blogDraft.title}". You can generate a custom AI cover image, refine the text, or publish it straight to your live Blog page.`;
+      return { assistantText, blogDraft, usedModel: textModel };
+    }
+
+    const fallbackDraft = normalizeBlogDraft(
+      {
+        title: prompt.slice(0, 75),
+        content: rawText,
+        excerpt: rawText.slice(0, 180),
+      },
+      prompt,
+      activeBlogDraft
+    );
+    return {
+      assistantText: `I generated your blog draft "${fallbackDraft.title}". Review or edit it below before publishing.`,
+      blogDraft: fallbackDraft,
+      usedModel: textModel,
+    };
+  }
+
+  return { assistantText: rawText, usedModel: textModel };
+}
+
+/**
+ * Generate an AI image using Gemini (Native Flash Image / Nano Banana / Imagen) or OpenAI / OpenRouter
+ */
+export async function generateAIImage(
+  params: GenerateImageParams
+): Promise<GenerateImageResult> {
+  const {
+    provider,
+    apiKey,
+    baseUrl,
+    imageModel,
+    availableImageModels = [],
+    prompt,
+    aspectRatio = '16:9',
+    style,
+  } = params;
+
+  const styledPrompt = style && style !== 'none'
+    ? `${prompt.trim()}. Visual style: ${style}. High resolution, refined composition, aspect ratio ${aspectRatio}.`
+    : `${prompt.trim()}. High quality, crisp editorial photography/artwork, aspect ratio ${aspectRatio}.`;
+
+  if (provider === 'gemini') {
+    const modelsToTry = Array.from(
+      new Set([imageModel, ...availableImageModels, ...GEMINI_IMAGE_FALLBACKS].filter(Boolean))
+    ).slice(0, 6);
+
+    let lastError = 'Gemini image generation failed. Ensure your API key has image generation access enabled.';
+
+    for (const model of modelsToTry) {
+      const lower = model.toLowerCase();
+
+      // Path A: Imagen `:predict` endpoint
+      if (lower.startsWith('imagen')) {
+        const res = await fetch(
+          `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:predict`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify({
+              instances: [{ prompt: styledPrompt }],
+              parameters: {
+                sampleCount: 1,
+                aspectRatio,
+              },
+            }),
+            cache: 'no-store',
+          }
+        );
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          lastError = `Imagen (${model}): ${data?.error?.message || `HTTP ${res.status}`}`;
+          continue;
+        }
+
+        const pred = data?.predictions?.[0];
+        if (pred?.bytesBase64Encoded) {
+          return {
+            mimeType: pred.mimeType || 'image/png',
+            base64: pred.bytesBase64Encoded,
+            usedModel: model,
+            revisedPrompt: styledPrompt,
+          };
+        }
+        continue;
+      }
+
+      // Path B: Native Gemini Image Generation via `:generateContent`
+      const attemptGenerateContent = async (includeImageConfig: boolean) => {
+        const generationConfig: Record<string, unknown> = {
+          responseModalities: ['TEXT', 'IMAGE'],
+        };
+        if (includeImageConfig) {
+          generationConfig.imageConfig = { aspectRatio };
+        }
+
+        return fetch(
+          `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: styledPrompt }] }],
+              generationConfig,
+            }),
+            cache: 'no-store',
+          }
+        );
+      };
+
+      let res = await attemptGenerateContent(true);
+      let data = await res.json().catch(() => ({}));
+
+      // If `imageConfig` is not recognized by a specific Gemini image model version, retry without it
+      if (
+        !res.ok &&
+        res.status === 400 &&
+        String(data?.error?.message || '').toLowerCase().includes('imageconfig')
+      ) {
+        res = await attemptGenerateContent(false);
+        data = await res.json().catch(() => ({}));
+      }
+
+      if (!res.ok) {
+        lastError = `Gemini Image (${model}): ${data?.error?.message || `HTTP ${res.status}`}`;
+        if (res.status === 404 || res.status === 400 || res.status === 403) {
+          continue;
+        }
+        throw new Error(lastError);
+      }
+
+      const parts: Array<{
+        text?: string;
+        inlineData?: { mimeType?: string; data?: string };
+        inline_data?: { mime_type?: string; data?: string };
+      }> = data?.candidates?.[0]?.content?.parts || [];
+
+      for (const part of parts) {
+        const inline = part.inlineData || (part.inline_data ? {
+          mimeType: part.inline_data.mime_type,
+          data: part.inline_data.data,
+        } : undefined);
+        if (inline?.data) {
+          return {
+            mimeType: inline.mimeType || 'image/png',
+            base64: inline.data,
+            usedModel: model,
+            revisedPrompt: styledPrompt,
+          };
+        }
+      }
+
+      lastError = `Gemini (${model}) responded with text only and did not return an image.`;
+    }
+
+    throw new Error(lastError);
+  }
+
+  if (provider === 'openai') {
+    const modelToUse = imageModel || 'gpt-image-1';
+    const isGptImage = modelToUse.startsWith('gpt-image');
+    const size =
+      aspectRatio === '16:9'
+        ? isGptImage
+          ? '1536x1024'
+          : '1792x1024'
+        : aspectRatio === '9:16'
+        ? isGptImage
+          ? '1024x1536'
+          : '1024x1792'
+        : '1024x1024';
+
+    const body: Record<string, unknown> = {
+      model: modelToUse,
+      prompt: styledPrompt,
+      n: 1,
+      size,
+      ...(!isGptImage ? { response_format: 'b64_json' } : {}),
+    };
+
+    const res = await fetch('https://api.openai.com/v1/images/generations', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+      cache: 'no-store',
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(
+        data?.error?.message || `OpenAI image generation failed (HTTP ${res.status}).`
+      );
+    }
+
+    const imgItem = data?.data?.[0];
+    if (imgItem?.b64_json) {
+      return {
+        mimeType: 'image/png',
+        base64: imgItem.b64_json,
+        usedModel: modelToUse,
+        revisedPrompt: imgItem.revised_prompt || styledPrompt,
+      };
+    }
+
+    if (imgItem?.url) {
+      const imgFetch = await fetch(imgItem.url);
+      const buf = Buffer.from(await imgFetch.arrayBuffer());
+      return {
+        mimeType: imgFetch.headers.get('content-type') || 'image/png',
+        base64: buf.toString('base64'),
+        usedModel: modelToUse,
+        revisedPrompt: imgItem.revised_prompt || styledPrompt,
+      };
+    }
+
+    throw new Error('OpenAI did not return image data.');
+  }
+
+  if (provider === 'openrouter') {
+    const modelToUse = imageModel || 'google/gemini-2.5-flash-image-preview';
+    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        'HTTP-Referer': process.env.NEXT_PUBLIC_SITE_URL || 'https://www.dityagroup.com',
+        'X-Title': 'Ditya Group Admin AI Studio',
+      },
+      body: JSON.stringify({
+        model: modelToUse,
+        modalities: ['image', 'text'],
+        messages: [{ role: 'user', content: styledPrompt }],
+      }),
+      cache: 'no-store',
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(
+        data?.error?.message || `OpenRouter image generation failed (HTTP ${res.status}).`
+      );
+    }
+
+    const images = data?.choices?.[0]?.message?.images;
+    const firstImgUrl: string | undefined =
+      images?.[0]?.image_url?.url || images?.[0]?.url;
+
+    if (firstImgUrl && firstImgUrl.startsWith('data:')) {
+      const match = firstImgUrl.match(/^data:([^;]+);base64,(.+)$/);
+      if (match) {
+        return {
+          mimeType: match[1],
+          base64: match[2],
+          usedModel: modelToUse,
+          revisedPrompt: styledPrompt,
+        };
+      }
+    } else if (firstImgUrl && firstImgUrl.startsWith('http')) {
+      const imgFetch = await fetch(firstImgUrl);
+      const buf = Buffer.from(await imgFetch.arrayBuffer());
+      return {
+        mimeType: imgFetch.headers.get('content-type') || 'image/png',
+        base64: buf.toString('base64'),
+        usedModel: modelToUse,
+        revisedPrompt: styledPrompt,
+      };
+    }
+
+    throw new Error(
+      'OpenRouter model did not return an image. Choose an image-capable model such as google/gemini-2.5-flash-image-preview.'
+    );
+  }
+
+  // Custom OpenAI-compatible image endpoint
+  const cleanBase = (baseUrl || '').trim().replace(/\/+$/, '');
+  const res = await fetch(`${cleanBase}/images/generations`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: imageModel || 'dall-e-3',
+      prompt: styledPrompt,
+      n: 1,
+      size: '1024x1024',
+      response_format: 'b64_json',
+    }),
+    cache: 'no-store',
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      data?.error?.message || `Custom provider image generation failed (HTTP ${res.status}).`
+    );
+  }
+
+  const imgItem = data?.data?.[0];
+  if (imgItem?.b64_json) {
+    return {
+      mimeType: 'image/png',
+      base64: imgItem.b64_json,
+      usedModel: imageModel || 'custom-image',
+      revisedPrompt: styledPrompt,
+    };
+  }
+
+  if (imgItem?.url) {
+    const imgFetch = await fetch(imgItem.url);
+    const buf = Buffer.from(await imgFetch.arrayBuffer());
+    return {
+      mimeType: imgFetch.headers.get('content-type') || 'image/png',
+      base64: buf.toString('base64'),
+      usedModel: imageModel || 'custom-image',
+      revisedPrompt: styledPrompt,
+    };
+  }
+
+  throw new Error('Custom provider did not return image data.');
+}

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { revalidatePath } from 'next/cache';
 import { prisma } from '@/lib/prisma';
 import { cookies } from 'next/headers';
 import { verifyAdminToken, ADMIN_COOKIE_NAME } from '@/lib/auth';
@@ -95,6 +96,13 @@ export async function POST(req: NextRequest) {
     });
 
     invalidateBlogCache(created.slug);
+    try {
+      revalidatePath('/');
+      revalidatePath('/blog');
+      revalidatePath(`/blog/${created.slug}`);
+    } catch {
+      // ignore
+    }
     return NextResponse.json({ success: true, data: created, message: 'Blog article published successfully!' });
   } catch (error: any) {
     console.error('Error creating blog:', error);

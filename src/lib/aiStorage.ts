@@ -1,0 +1,427 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { prisma } from '@/lib/prisma';
+
+export type AIProvider = 'gemini' | 'openai' | 'openrouter' | 'custom';
+
+export interface AIConfigRecord {
+  provider: AIProvider;
+  encryptedApiKey: string;
+  keyHint: string;
+  baseUrl?: string;
+  textModel: string;
+  imageModel: string;
+  availableTextModels: string[];
+  availableImageModels: string[];
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface PublicAIConfig {
+  configured: boolean;
+  provider: AIProvider;
+  keyHint: string;
+  baseUrl?: string;
+  textModel: string;
+  imageModel: string;
+  availableTextModels: string[];
+  availableImageModels: string[];
+  updatedAt: string | null;
+}
+
+export interface GeneratedBlogDraft {
+  title: string;
+  slug: string;
+  category: string;
+  readTime: string;
+  authorName: string;
+  excerpt: string;
+  content: string;
+  imagePrompt?: string;
+  imageUrl?: string;
+  publishedSlug?: string;
+  publishedBlogId?: string;
+  publishedAt?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  mode?: 'blog' | 'image' | 'chat';
+  text: string;
+  blogDraft?: GeneratedBlogDraft;
+  imageUrl?: string;
+  imageId?: string;
+  imagePrompt?: string;
+  aspectRatio?: string;
+  createdAt: string;
+}
+
+export interface ChatSessionSummary {
+  id: string;
+  title: string;
+  preview: string;
+  messageCount: number;
+  hasBlog: boolean;
+  hasImage: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  messages: ChatMessage[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredAIImage {
+  id: string;
+  mimeType: string;
+  base64: string;
+  prompt: string;
+  createdAt: string;
+}
+
+export const AI_CONFIG_SLUG = 'admin_ai_config';
+export const AI_CHAT_INDEX_SLUG = 'admin_ai_chat_index';
+export const AI_CHAT_PREFIX = 'admin_ai_chat_';
+export const AI_IMAGE_PREFIX = 'admin_ai_img_';
+
+const CACHE_DIR = path.join(os.tmpdir(), 'ditya_ai_store');
+const memoryStore = new Map<string, { data: unknown; expiry: number }>();
+const MEMORY_TTL_MS = 1000 * 60 * 10; // 10 minutes
+
+// Derive a deterministic 32-byte encryption key from the server secret
+function getEncryptionKey(): Buffer {
+  const secret =
+    process.env.ADMIN_JWT_SECRET || 'fallback-secret-key-min-32-characters-long';
+  return crypto.scryptSync(secret, 'ditya-ai-studio-v1-salt', 32);
+}
+
+/**
+ * Encrypt sensitive strings (such as AI API keys) using AES-256-GCM
+ */
+export function encryptSecret(plaintext: string): string {
+  const key = getEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([
+    cipher.update(plaintext, 'utf8'),
+    cipher.final(),
+  ]);
+  const authTag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+/**
+ * Decrypt AES-256-GCM payload back to plaintext
+ */
+export function decryptSecret(payload: string): string {
+  if (!payload) return '';
+  try {
+    const parts = payload.split(':');
+    if (parts.length !== 3) return '';
+    const [ivHex, authTagHex, encryptedHex] = parts;
+    const key = getEncryptionKey();
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      key,
+      Buffer.from(ivHex, 'hex')
+    );
+    decipher.setAuthTag(Buffer.from(authTagHex, 'hex'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(encryptedHex, 'hex')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  } catch (err) {
+    console.error('[AI Storage] Failed to decrypt API key:', err);
+    return '';
+  }
+}
+
+/**
+ * Create a safe non-sensitive display mask for an API key
+ */
+export function maskApiKey(apiKey: string): string {
+  const trimmed = apiKey.trim();
+  if (trimmed.length <= 10) return '••••••••••••';
+  return `${trimmed.slice(0, 5)}••••••${trimmed.slice(-4)}`;
+}
+
+function ensureCacheDir() {
+  try {
+    if (!fs.existsSync(CACHE_DIR)) {
+      fs.mkdirSync(CACHE_DIR, { recursive: true });
+    }
+  } catch {
+    // Ignore read-only environments
+  }
+}
+
+function getCacheFilePath(slug: string): string {
+  const safeName = slug.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return path.join(CACHE_DIR, `${safeName}.json`);
+}
+
+async function readRecord<T>(slug: string, forceRefresh = false): Promise<T | null> {
+  const now = Date.now();
+  if (!forceRefresh) {
+    const mem = memoryStore.get(slug);
+    if (mem && now < mem.expiry) {
+      return mem.data as T;
+    }
+  }
+
+  // Try database first
+  if (process.env.DATABASE_URL) {
+    try {
+      const dbPromise = prisma.pageContent.findUnique({ where: { slug } });
+      const timeoutPromise = new Promise<null>((resolve) =>
+        setTimeout(() => resolve(null), 6000)
+      );
+      const row = await Promise.race([dbPromise, timeoutPromise]);
+      if (row && row.data) {
+        const parsed = JSON.parse(row.data) as T;
+        memoryStore.set(slug, { data: parsed, expiry: Date.now() + MEMORY_TTL_MS });
+        try {
+          ensureCacheDir();
+          fs.writeFileSync(getCacheFilePath(slug), row.data, 'utf-8');
+        } catch {
+          // Ignore fallback disk cache write errors
+        }
+        return parsed;
+      }
+    } catch (err) {
+      console.error(`[AI Storage] DB read failed for "${slug}":`, err);
+    }
+  }
+
+  // Fallback to local disk cache
+  try {
+    const filePath = getCacheFilePath(slug);
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, 'utf-8');
+      const parsed = JSON.parse(raw) as T;
+      memoryStore.set(slug, { data: parsed, expiry: Date.now() + MEMORY_TTL_MS });
+      return parsed;
+    }
+  } catch {
+    // Ignore
+  }
+
+  return null;
+}
+
+async function writeRecord<T>(slug: string, title: string, data: T): Promise<void> {
+  const jsonStr = JSON.stringify(data);
+  memoryStore.set(slug, { data, expiry: Date.now() + MEMORY_TTL_MS });
+
+  // Write local disk fallback immediately
+  try {
+    ensureCacheDir();
+    fs.writeFileSync(getCacheFilePath(slug), jsonStr, 'utf-8');
+  } catch {
+    // Ignore
+  }
+
+  if (!process.env.DATABASE_URL) return;
+
+  try {
+    const dbPromise = prisma.pageContent.upsert({
+      where: { slug },
+      create: { slug, title, data: jsonStr },
+      update: { title, data: jsonStr },
+    });
+    const timeoutPromise = new Promise<null>((resolve) =>
+      setTimeout(() => resolve(null), 10000)
+    );
+    await Promise.race([dbPromise, timeoutPromise]);
+  } catch (err) {
+    console.error(`[AI Storage] DB write failed for "${slug}":`, err);
+  }
+}
+
+async function deleteRecord(slug: string): Promise<void> {
+  memoryStore.delete(slug);
+  try {
+    const filePath = getCacheFilePath(slug);
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch {
+    // Ignore
+  }
+
+  if (!process.env.DATABASE_URL) return;
+
+  try {
+    const dbPromise = prisma.pageContent.delete({ where: { slug } });
+    const timeoutPromise = new Promise<null>((resolve) =>
+      setTimeout(() => resolve(null), 6000)
+    );
+    await Promise.race([dbPromise, timeoutPromise]);
+  } catch {
+    // Record may not exist in DB; safe to ignore
+  }
+}
+
+// =========================================================================
+// AI CONFIGURATION STORAGE
+// =========================================================================
+
+export async function getAIConfig(forceRefresh = false): Promise<AIConfigRecord | null> {
+  return readRecord<AIConfigRecord>(AI_CONFIG_SLUG, forceRefresh);
+}
+
+export async function getPublicAIConfig(forceRefresh = false): Promise<PublicAIConfig> {
+  const config = await getAIConfig(forceRefresh);
+  if (!config || !config.encryptedApiKey) {
+    return {
+      configured: false,
+      provider: 'gemini',
+      keyHint: '',
+      baseUrl: '',
+      textModel: '',
+      imageModel: '',
+      availableTextModels: [],
+      availableImageModels: [],
+      updatedAt: null,
+    };
+  }
+
+  return {
+    configured: true,
+    provider: config.provider,
+    keyHint: config.keyHint,
+    baseUrl: config.baseUrl || '',
+    textModel: config.textModel,
+    imageModel: config.imageModel,
+    availableTextModels: config.availableTextModels || [],
+    availableImageModels: config.availableImageModels || [],
+    updatedAt: config.updatedAt,
+  };
+}
+
+export async function saveAIConfig(config: AIConfigRecord): Promise<void> {
+  await writeRecord(AI_CONFIG_SLUG, 'Admin AI Studio Configuration', config);
+}
+
+export async function clearAIConfig(): Promise<void> {
+  await deleteRecord(AI_CONFIG_SLUG);
+}
+
+// =========================================================================
+// CHAT HISTORY STORAGE
+// =========================================================================
+
+export async function listChatSessions(forceRefresh = false): Promise<ChatSessionSummary[]> {
+  const list = await readRecord<ChatSessionSummary[]>(AI_CHAT_INDEX_SLUG, forceRefresh);
+  if (!Array.isArray(list)) return [];
+  return [...list].sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+  );
+}
+
+export async function getChatSession(sessionId: string): Promise<ChatSession | null> {
+  if (!sessionId) return null;
+  const cleanId = sessionId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanId) return null;
+  return readRecord<ChatSession>(`${AI_CHAT_PREFIX}${cleanId}`);
+}
+
+export async function saveChatSession(session: ChatSession): Promise<ChatSessionSummary> {
+  const cleanId = session.id.replace(/[^a-zA-Z0-9_-]/g, '');
+  const normalizedSession: ChatSession = {
+    ...session,
+    id: cleanId,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await writeRecord(
+    `${AI_CHAT_PREFIX}${cleanId}`,
+    `AI Chat: ${normalizedSession.title.slice(0, 80)}`,
+    normalizedSession
+  );
+
+  // Update chat session index
+  const existing = await listChatSessions();
+  const lastMsg = normalizedSession.messages[normalizedSession.messages.length - 1];
+  const previewText =
+    lastMsg?.blogDraft?.title ||
+    lastMsg?.text ||
+    lastMsg?.imagePrompt ||
+    'New conversation';
+
+  const summary: ChatSessionSummary = {
+    id: cleanId,
+    title: normalizedSession.title || 'New AI Session',
+    preview: previewText.slice(0, 120),
+    messageCount: normalizedSession.messages.length,
+    hasBlog: normalizedSession.messages.some((m) => Boolean(m.blogDraft)),
+    hasImage: normalizedSession.messages.some((m) => Boolean(m.imageUrl || m.blogDraft?.imageUrl)),
+    createdAt: normalizedSession.createdAt,
+    updatedAt: normalizedSession.updatedAt,
+  };
+
+  const filtered = existing.filter((s) => s.id !== cleanId);
+  const updatedList = [summary, ...filtered].slice(0, 100); // Retain up to 100 latest chats
+  await writeRecord(AI_CHAT_INDEX_SLUG, 'Admin AI Chat Index', updatedList);
+
+  return summary;
+}
+
+export async function deleteChatSession(sessionId: string): Promise<void> {
+  const cleanId = sessionId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanId) return;
+
+  // Delete referenced stored images for this session to keep DB clean
+  const session = await getChatSession(cleanId);
+  if (session) {
+    const imgIds = new Set<string>();
+    for (const msg of session.messages) {
+      if (msg.imageId) imgIds.add(msg.imageId);
+    }
+    await Promise.all(
+      Array.from(imgIds).map((imgId) => deleteRecord(`${AI_IMAGE_PREFIX}${imgId}`))
+    );
+  }
+
+  await deleteRecord(`${AI_CHAT_PREFIX}${cleanId}`);
+
+  const existing = await listChatSessions();
+  const updatedList = existing.filter((s) => s.id !== cleanId);
+  await writeRecord(AI_CHAT_INDEX_SLUG, 'Admin AI Chat Index', updatedList);
+}
+
+// =========================================================================
+// GENERATED IMAGE STORAGE (SEPARATE ROWS TO KEEP CHAT JSON LIGHTWEIGHT)
+// =========================================================================
+
+export async function saveGeneratedImage(params: {
+  mimeType: string;
+  base64: string;
+  prompt: string;
+}): Promise<StoredAIImage> {
+  const id = `img_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+  const record: StoredAIImage = {
+    id,
+    mimeType: params.mimeType || 'image/png',
+    base64: params.base64,
+    prompt: params.prompt,
+    createdAt: new Date().toISOString(),
+  };
+
+  await writeRecord(`${AI_IMAGE_PREFIX}${id}`, `AI Image ${id}`, record);
+  return record;
+}
+
+export async function getGeneratedImage(imageId: string): Promise<StoredAIImage | null> {
+  const cleanId = imageId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanId) return null;
+  return readRecord<StoredAIImage>(`${AI_IMAGE_PREFIX}${cleanId}`);
+}

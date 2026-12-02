@@ -8,6 +8,7 @@ import {
   Inbox,
   FileEdit,
   BookOpen,
+  Sparkles,
   KeyRound,
   ExternalLink,
   LogOut,
@@ -28,6 +29,7 @@ export default function AdminHeader() {
     { title: 'Inquiries & Leads', href: '/admin/inquiries', icon: Inbox },
     { title: 'Edit Pages CMS', href: '/admin/pages', icon: FileEdit },
     { title: 'Articles & Blogs', href: '/admin/blogs', icon: BookOpen },
+    { title: 'AI Studio', href: '/admin/ai', icon: Sparkles },
   ];
 
   return (
