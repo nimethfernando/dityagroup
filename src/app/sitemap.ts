@@ -100,25 +100,27 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const blogRoutes: MetadataRoute.Sitemap = [];
   const registeredSlugs = new Set<string>();
 
-  try {
-    const dbPosts = await prisma.blog.findMany({
-      where: { published: true },
-      select: { slug: true, updatedAt: true, createdAt: true },
-    });
+  if (process.env.DATABASE_URL) {
+    try {
+      const dbPosts = await prisma.blog.findMany({
+        where: { published: true },
+        select: { slug: true, updatedAt: true, createdAt: true },
+      });
 
-    for (const post of dbPosts) {
-      if (post.slug && !registeredSlugs.has(post.slug)) {
-        registeredSlugs.add(post.slug);
-        blogRoutes.push({
-          url: `${baseUrl}/blog/${encodeURIComponent(post.slug)}`,
-          lastModified: post.updatedAt || post.createdAt || now,
-          changeFrequency: 'weekly',
-          priority: 0.7,
-        });
+      for (const post of dbPosts) {
+        if (post.slug && !registeredSlugs.has(post.slug)) {
+          registeredSlugs.add(post.slug);
+          blogRoutes.push({
+            url: `${baseUrl}/blog/${encodeURIComponent(post.slug)}`,
+            lastModified: post.updatedAt || post.createdAt || now,
+            changeFrequency: 'weekly',
+            priority: 0.7,
+          });
+        }
       }
+    } catch (err) {
+      console.error('Sitemap: Error querying DB blogs:', err);
     }
-  } catch (err) {
-    console.error('Sitemap: Error querying DB blogs:', err);
   }
 
   // Add preset blog posts if not already present
@@ -155,24 +157,26 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     'terms-and-conditions',
   ]);
 
-  try {
-    const customPages = await prisma.pageContent.findMany({
-      select: { slug: true, updatedAt: true },
-    });
+  if (process.env.DATABASE_URL) {
+    try {
+      const customPages = await prisma.pageContent.findMany({
+        select: { slug: true, updatedAt: true },
+      });
 
-    for (const cp of customPages) {
-      if (cp.slug && !systemSlugs.has(cp.slug) && !cp.slug.startsWith('admin')) {
-        const cleanSlug = cp.slug.startsWith('/') ? cp.slug.slice(1) : cp.slug;
-        customPageRoutes.push({
-          url: `${baseUrl}/${cleanSlug}`,
-          lastModified: cp.updatedAt || now,
-          changeFrequency: 'weekly',
-          priority: 0.7,
-        });
+      for (const cp of customPages) {
+        if (cp.slug && !systemSlugs.has(cp.slug) && !cp.slug.startsWith('admin')) {
+          const cleanSlug = cp.slug.startsWith('/') ? cp.slug.slice(1) : cp.slug;
+          customPageRoutes.push({
+            url: `${baseUrl}/${cleanSlug}`,
+            lastModified: cp.updatedAt || now,
+            changeFrequency: 'weekly',
+            priority: 0.7,
+          });
+        }
       }
+    } catch (err) {
+      console.error('Sitemap: Error querying custom pages:', err);
     }
-  } catch (err) {
-    console.error('Sitemap: Error querying custom pages:', err);
   }
 
   return [...staticRoutes, ...blogRoutes, ...customPageRoutes];

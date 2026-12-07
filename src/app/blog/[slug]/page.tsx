@@ -1,7 +1,7 @@
 import React from 'react';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { getBlogBySlug, getLatestBlogs } from '@/lib/getBlogs';
+import { getAllPublishedBlogs, getBlogBySlug, getLatestBlogs } from '@/lib/getBlogs';
 import { BLOG_POSTS } from '@/lib/blogData';
 import BlogPostClient, { SinglePostData, SidebarRecentPost } from './BlogPostClient';
 
@@ -13,6 +13,27 @@ interface BlogPostPageProps {
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 60;
+
+export async function generateStaticParams() {
+  const slugs = new Set<string>();
+  try {
+    const allBlogs = await getAllPublishedBlogs();
+    for (const post of allBlogs) {
+      if (post.slug) slugs.add(post.slug);
+    }
+  } catch {
+    // Fallback to built-in BLOG_POSTS below
+  }
+  for (const preset of BLOG_POSTS) {
+    if (preset.slug) slugs.add(preset.slug);
+    if (Array.isArray(preset.aliases)) {
+      for (const alias of preset.aliases) {
+        if (alias) slugs.add(alias);
+      }
+    }
+  }
+  return Array.from(slugs).map((slug) => ({ slug }));
+}
 
 export async function generateMetadata({ params }: BlogPostPageProps): Promise<Metadata> {
   const { slug } = await params;
@@ -33,7 +54,10 @@ export async function generateMetadata({ params }: BlogPostPageProps): Promise<M
   const author = post.author || 'Ditya Group';
   const category = post.category || 'Articles';
   const canonicalUrl = `${siteUrl}/blog/${encodeURIComponent(slug)}`;
-  const fullImageUrl = image.startsWith('http') ? image : `${siteUrl}${image.startsWith('/') ? '' : '/'}${image}`;
+  const ogImagePath = image.startsWith('data:') ? '/images/hero-banner-clean.jpg' : image;
+  const fullImageUrl = ogImagePath.startsWith('http')
+    ? ogImagePath
+    : `${siteUrl}${ogImagePath.startsWith('/') ? '' : '/'}${ogImagePath}`;
 
   return {
     title: `${title} | Ditya Group Blog`,
@@ -107,7 +131,9 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
     '@type': 'BlogPosting',
     headline: post.title,
     description: post.excerpt,
-    image: post.image?.startsWith('http')
+    image: post.image?.startsWith('data:')
+      ? `${siteUrl}/images/hero-banner-clean.jpg`
+      : post.image?.startsWith('http')
       ? post.image
       : `${siteUrl}${post.image?.startsWith('/') ? '' : '/'}${post.image || 'images/hero-banner-clean.jpg'}`,
     author: {

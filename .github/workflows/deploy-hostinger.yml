@@ -1,0 +1,135 @@
+name: Deploy Static Frontend to Hostinger
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      protocol:
+        description: 'Transfer protocol override (leave as auto to use FTP_PROTOCOL secret, default: ftps)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - ftps
+          - ftp
+          - sftp
+
+# Prevent overlapping deployments from corrupting files on Hostinger
+concurrency:
+  group: hostinger-static-deploy
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    name: Build Static Export & Deploy to Hostinger
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve deployment settings & verify secrets
+        id: config
+        env:
+          INPUT_PROTOCOL: ${{ github.event.inputs.protocol }}
+          SECRET_PROTOCOL: ${{ secrets.FTP_PROTOCOL }}
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_PORT: ${{ secrets.FTP_PORT }}
+          FTP_SERVER_DIR: ${{ secrets.FTP_SERVER_DIR }}
+        run: |
+          if [ -z "$FTP_SERVER" ] || [ -z "$FTP_USERNAME" ] || [ -z "$FTP_PASSWORD" ]; then
+            echo "::error::Missing required GitHub Secrets. Please configure FTP_SERVER, FTP_USERNAME, and FTP_PASSWORD in Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          PROTO="${INPUT_PROTOCOL:-}"
+          if [ -z "$PROTO" ] || [ "$PROTO" = "auto" ]; then
+            PROTO="${SECRET_PROTOCOL:-ftps}"
+          fi
+          PROTO="$(echo "$PROTO" | tr '[:upper:]' '[:lower:]' | xargs)"
+
+          if [ "$PROTO" != "ftps" ] && [ "$PROTO" != "ftp" ] && [ "$PROTO" != "sftp" ]; then
+            echo "::error::Unsupported FTP_PROTOCOL '$PROTO'. Allowed values: ftps, ftp, sftp."
+            exit 1
+          fi
+
+          if [ "$PROTO" = "sftp" ]; then
+            PORT="${FTP_PORT:-65002}"
+          else
+            PORT="${FTP_PORT:-21}"
+          fi
+
+          REMOTE_DIR="${FTP_SERVER_DIR:-/}"
+          case "$REMOTE_DIR" in
+            */) ;;
+            *) REMOTE_DIR="${REMOTE_DIR}/" ;;
+          esac
+
+          echo "protocol=$PROTO" >> "$GITHUB_OUTPUT"
+          echo "port=$PORT" >> "$GITHUB_OUTPUT"
+          echo "remote_dir=$REMOTE_DIR" >> "$GITHUB_OUTPUT"
+          echo "Protocol: $PROTO | Port: $PORT | Target Directory: $REMOTE_DIR"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Hostinger static export (out/)
+        env:
+          NEXT_PUBLIC_SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL || 'https://www.dityagroup.com' }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npm run build:hostinger
+
+      - name: Deploy via FTPS / FTP (Hostinger FTP Account)
+        if: steps.config.outputs.protocol != 'sftp'
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          port: ${{ steps.config.outputs.port }}
+          protocol: ${{ steps.config.outputs.protocol }}
+          security: loose
+          local-dir: ./out/
+          server-dir: ${{ steps.config.outputs.remote_dir }}
+          dangerous-clean-slate: false
+          exclude: |
+            **/.git*
+            **/.git*/**
+            .well-known/**
+            cgi-bin/**
+            .ftpquota
+
+      - name: Deploy via SFTP (Hostinger SFTP Port 65002)
+        if: steps.config.outputs.protocol == 'sftp'
+        env:
+          SFTP_HOST: ${{ secrets.FTP_SERVER }}
+          SFTP_USER: ${{ secrets.FTP_USERNAME }}
+          SFTP_PASS: ${{ secrets.FTP_PASSWORD }}
+          SFTP_PORT: ${{ steps.config.outputs.port }}
+          SFTP_DIR: ${{ steps.config.outputs.remote_dir }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lftp
+          lftp -u "$SFTP_USER","$SFTP_PASS" -p "$SFTP_PORT" "sftp://$SFTP_HOST" <<'EOF'
+          set sftp:auto-confirm yes
+          set net:max-retries 3
+          set net:timeout 25
+          mirror --reverse --delete --verbose --parallel=4 \
+            --exclude-glob .well-known/** \
+            --exclude-glob cgi-bin/** \
+            --exclude-glob .ftpquota \
+            --exclude-glob .git* \
+            ./out "$SFTP_DIR"
+          bye
+          EOF

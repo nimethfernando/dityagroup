@@ -82,6 +82,7 @@ export default function Footer() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
+    if (process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true') return;
     fetch('/api/header')
       .then((res) => res.json())
       .then((d) => {
@@ -93,6 +94,7 @@ export default function Footer() {
   }, []);
 
   useEffect(() => {
+    if (process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true') return;
     let isMounted = true;
     fetch('/api/footer')
       .then((res) => res.json())
@@ -118,7 +120,11 @@ export default function Footer() {
     setNewsletterStatus(null);
 
     try {
-      const res = await fetch('/api/newsletter', {
+      const newsletterEndpoint =
+        process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true'
+          ? '/api/newsletter.php'
+          : '/api/newsletter';
+      const res = await fetch(newsletterEndpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: newsletterEmail }),

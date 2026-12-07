@@ -1,6 +1,38 @@
 import { cache } from 'react';
+import fs from 'fs';
+import path from 'path';
 import { prisma } from '@/lib/prisma';
-import { BLOG_POSTS, BlogPost } from '@/lib/blogData';
+import { BLOG_POSTS } from '@/lib/blogData';
+
+function materializeStaticBlogImage(image: string | null | undefined, slug: string): string {
+  const raw = (image || '').trim();
+  if (!raw) return '/images/hero-banner-clean.jpg';
+
+  // During static export, extract large inline base64 data URIs into real static image files
+  // so HTML & RSC payloads stay lightweight (<50KB instead of megabytes).
+  if (process.env.STATIC_EXPORT === 'true' && raw.startsWith('data:image/')) {
+    const match = raw.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/);
+    if (match) {
+      const extRaw = match[1].toLowerCase();
+      const ext = extRaw === 'jpeg' ? 'jpg' : extRaw.replace(/[^a-z0-9]/g, '') || 'png';
+      const safeSlug = (slug || 'blog').replace(/[^a-z0-9-_]/gi, '-').slice(0, 80);
+      const fileName = `${safeSlug}.${ext}`;
+      const exportDir = path.join(process.cwd(), 'public', 'images', 'exported-blogs');
+      const filePath = path.join(exportDir, fileName);
+      try {
+        fs.mkdirSync(exportDir, { recursive: true });
+        if (!fs.existsSync(filePath)) {
+          fs.writeFileSync(filePath, Buffer.from(match[2], 'base64'));
+        }
+        return `/images/exported-blogs/${fileName}`;
+      } catch {
+        return raw;
+      }
+    }
+  }
+
+  return raw;
+}
 
 export interface CachedBlogItem {
   id: string;
@@ -57,38 +89,40 @@ export async function getLatestBlogs(limit = 3): Promise<CachedBlogItem[]> {
     return cached.data;
   }
 
-  try {
-    const dbPromise = prisma.blog.findMany({
-      where: { published: true },
-      orderBy: { createdAt: 'desc' },
-      take: limit,
-    });
+  if (process.env.DATABASE_URL) {
+    try {
+      const dbPromise = prisma.blog.findMany({
+        where: { published: true },
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+      });
 
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('MariaDB query timeout')), 8000)
-    );
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('MariaDB query timeout')), 8000)
+      );
 
-    const posts = (await Promise.race([dbPromise, timeoutPromise])) as any[];
+      const posts = (await Promise.race([dbPromise, timeoutPromise])) as any[];
 
-    if (posts && posts.length > 0) {
-      const formatted: CachedBlogItem[] = posts.map((p) => ({
-        id: p.id,
-        title: p.title,
-        slug: p.slug,
-        excerpt: p.excerpt || '',
-        category: p.category || 'General',
-        readTime: p.readTime || '5 min read',
-        author: p.authorName || 'Ditya Group',
-        image: p.image || '/images/hero-banner-clean.jpg',
-        date: safeFormatDate(p.createdAt),
-        content: (p.content || '').split('\n\n').filter(Boolean),
-      }));
+      if (posts && posts.length > 0) {
+        const formatted: CachedBlogItem[] = posts.map((p) => ({
+          id: p.id,
+          title: p.title,
+          slug: p.slug,
+          excerpt: p.excerpt || '',
+          category: p.category || 'General',
+          readTime: p.readTime || '5 min read',
+          author: p.authorName || 'Ditya Group',
+          image: materializeStaticBlogImage(p.image, p.slug),
+          date: safeFormatDate(p.createdAt),
+          content: (p.content || '').split('\n\n').filter(Boolean),
+        }));
 
-      memoryCache.set(cacheKey, { data: formatted, expiry: Date.now() + CACHE_TTL_MS });
-      return formatted;
+        memoryCache.set(cacheKey, { data: formatted, expiry: Date.now() + CACHE_TTL_MS });
+        return formatted;
+      }
+    } catch (err) {
+      console.error('Error fetching latest blogs from DB:', err);
     }
-  } catch (err) {
-    console.error('Error fetching latest blogs from DB:', err);
   }
 
   // Fallback to static BLOG_POSTS
@@ -120,20 +154,22 @@ export async function getAllPublishedBlogs(): Promise<CachedBlogItem[]> {
   }
 
   let dbPosts: any[] = [];
-  try {
-    const dbPromise = prisma.blog.findMany({
-      where: { published: true },
-      orderBy: { createdAt: 'desc' },
-    });
+  if (process.env.DATABASE_URL) {
+    try {
+      const dbPromise = prisma.blog.findMany({
+        where: { published: true },
+        orderBy: { createdAt: 'desc' },
+      });
 
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('MariaDB query timeout')), 8000)
-    );
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('MariaDB query timeout')), 8000)
+      );
 
-    dbPosts = (await Promise.race([dbPromise, timeoutPromise])) as any[];
-  } catch (err) {
-    console.error('Error fetching all published blogs from DB:', err);
-    dbPosts = [];
+      dbPosts = (await Promise.race([dbPromise, timeoutPromise])) as any[];
+    } catch (err) {
+      console.error('Error fetching all published blogs from DB:', err);
+      dbPosts = [];
+    }
   }
 
   const dbItems: CachedBlogItem[] = (dbPosts || [])
@@ -146,7 +182,7 @@ export async function getAllPublishedBlogs(): Promise<CachedBlogItem[]> {
       date: safeFormatDate(p.createdAt),
       readTime: p.readTime || '5 min read',
       author: p.authorName || 'Ditya Group',
-      image: p.image || '/images/hero-banner-clean.jpg',
+      image: materializeStaticBlogImage(p.image, p.slug),
       content: (p.content || '').split('\n\n').filter(Boolean),
     }))
     .filter((item) => Boolean(item.slug));
@@ -184,33 +220,35 @@ export const getBlogBySlug = cache(async (slug: string): Promise<CachedBlogItem 
 
   let post: CachedBlogItem | null = null;
 
-  try {
-    const dbPromise = prisma.blog.findUnique({
-      where: { slug },
-    });
+  if (process.env.DATABASE_URL) {
+    try {
+      const dbPromise = prisma.blog.findUnique({
+        where: { slug },
+      });
 
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('MariaDB single post query timeout')), 8000)
-    );
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('MariaDB single post query timeout')), 8000)
+      );
 
-    const dbPost = (await Promise.race([dbPromise, timeoutPromise])) as any;
+      const dbPost = (await Promise.race([dbPromise, timeoutPromise])) as any;
 
-    if (dbPost) {
-      post = {
-        id: dbPost.id,
-        title: dbPost.title || 'Article',
-        slug: dbPost.slug || slug,
-        category: dbPost.category || 'Articles',
-        author: dbPost.authorName || 'Ditya Group',
-        date: safeFormatDate(dbPost.createdAt),
-        readTime: dbPost.readTime || '5 min read',
-        excerpt: dbPost.excerpt || '',
-        image: dbPost.image || '/images/hero-banner-clean.jpg',
-        content: (dbPost.content || '').split('\n\n').filter(Boolean),
-      };
+      if (dbPost) {
+        post = {
+          id: dbPost.id,
+          title: dbPost.title || 'Article',
+          slug: dbPost.slug || slug,
+          category: dbPost.category || 'Articles',
+          author: dbPost.authorName || 'Ditya Group',
+          date: safeFormatDate(dbPost.createdAt),
+          readTime: dbPost.readTime || '5 min read',
+          excerpt: dbPost.excerpt || '',
+          image: materializeStaticBlogImage(dbPost.image, dbPost.slug || slug),
+          content: (dbPost.content || '').split('\n\n').filter(Boolean),
+        };
+      }
+    } catch (err) {
+      console.error(`Error querying DB for blog slug "${slug}":`, err);
     }
-  } catch (err) {
-    console.error(`Error querying DB for blog slug "${slug}":`, err);
   }
 
   // Fallback to preset BLOG_POSTS with alias support
