@@ -1,10 +1,11 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { prisma } from '@/lib/prisma';
 import { cookies } from 'next/headers';
 import { verifyAdminToken, ADMIN_COOKIE_NAME } from '@/lib/auth';
 import { BLOG_POSTS } from '@/lib/blogData';
 import { invalidateBlogCache } from '@/lib/getBlogs';
+import { triggerHostingerDeploy } from '@/lib/hostingerSync';
 
 async function checkAdminAuth() {
   const cookieStore = await cookies();
@@ -103,6 +104,9 @@ export async function POST(req: NextRequest) {
     } catch {
       // ignore
     }
+    after(async () => {
+      await triggerHostingerDeploy(`blog:create:${created.slug}`);
+    });
     return NextResponse.json({ success: true, data: created, message: 'Blog article published successfully!' });
   } catch (error: any) {
     console.error('Error creating blog:', error);
@@ -142,6 +146,16 @@ export async function PUT(req: NextRequest) {
     });
 
     invalidateBlogCache(updated.slug);
+    try {
+      revalidatePath('/');
+      revalidatePath('/blog');
+      revalidatePath(`/blog/${updated.slug}`);
+    } catch {
+      // ignore
+    }
+    after(async () => {
+      await triggerHostingerDeploy(`blog:update:${updated.slug}`);
+    });
     return NextResponse.json({ success: true, data: updated, message: 'Article updated successfully!' });
   } catch (error: any) {
     console.error('Error updating blog:', error);
@@ -168,6 +182,16 @@ export async function DELETE(req: NextRequest) {
     });
 
     invalidateBlogCache(deleted.slug);
+    try {
+      revalidatePath('/');
+      revalidatePath('/blog');
+      revalidatePath(`/blog/${deleted.slug}`);
+    } catch {
+      // ignore
+    }
+    after(async () => {
+      await triggerHostingerDeploy(`blog:delete:${deleted.slug}`);
+    });
     return NextResponse.json({ success: true, message: 'Article deleted successfully' });
   } catch (error) {
     console.error('Error deleting blog:', error);

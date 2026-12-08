@@ -1,7 +1,7 @@
 <?php
 /**
  * Ditya Group — Hostinger Shared Hosting Newsletter Handler
- * Replaces /api/newsletter when deployed as a static Next.js export on Hostinger.
+ * Forwards subscribers to the Vercel Admin API (/api/newsletter) with PHP mail() fallback.
  */
 
 header('Content-Type: application/json; charset=utf-8');
@@ -32,6 +32,41 @@ if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
     exit;
 }
 
+$adminBackendUrl = '__ADMIN_BACKEND_URL__';
+if ($adminBackendUrl === '__ADMIN_BACKEND_' . 'URL__') {
+    $adminBackendUrl = '';
+}
+$adminBackendUrl = rtrim($adminBackendUrl, '/');
+
+// 1. Forward to Vercel Backend API so subscriber is saved to MariaDB
+if ($adminBackendUrl !== '' && function_exists('curl_init')) {
+    $ch = curl_init($adminBackendUrl . '/api/newsletter');
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_HTTPHEADER => [
+            'Content-Type: application/json',
+            'Accept: application/json',
+        ],
+        CURLOPT_POSTFIELDS => json_encode(['email' => $email]),
+        CURLOPT_TIMEOUT => 8,
+        CURLOPT_CONNECTTIMEOUT => 5,
+    ]);
+    $remoteBody = curl_exec($ch);
+    $remoteCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($remoteCode >= 200 && $remoteCode < 300 && is_string($remoteBody)) {
+        $decoded = json_decode($remoteBody, true);
+        if (is_array($decoded) && !empty($decoded['success'])) {
+            http_response_code($remoteCode);
+            echo $remoteBody;
+            exit;
+        }
+    }
+}
+
+// 2. Fallback: Direct PHP mail() notification on Hostinger
 $to = 'groupditya@gmail.com';
 $host = preg_replace('/[^a-zA-Z0-9.-]/', '', $_SERVER['HTTP_HOST'] ?? 'dityagroup.com');
 $host = preg_replace('/^www\./i', '', $host);

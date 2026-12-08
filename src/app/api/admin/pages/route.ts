@@ -1,9 +1,10 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { cookies } from 'next/headers';
 import { verifyAdminToken, ADMIN_COOKIE_NAME } from '@/lib/auth';
 import { PAGE_DEFINITIONS, createDefaultCustomPage } from '@/lib/defaultPageContent';
 import { revalidatePath } from 'next/cache';
+import { triggerHostingerDeploy } from '@/lib/hostingerSync';
 
 async function checkAdminAuth(req?: NextRequest) {
   try {
@@ -181,6 +182,10 @@ export async function POST(req: NextRequest) {
     } catch {
       // ignore
     }
+
+    after(async () => {
+      await triggerHostingerDeploy(`page:create:${cleanSlug}`);
+    });
 
     return NextResponse.json({
       success: true,

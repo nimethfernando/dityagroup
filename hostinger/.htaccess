@@ -1,6 +1,6 @@
 # ==============================================================================
 # Ditya Group — Hostinger Shared Hosting (Apache / LiteSpeed) Configuration
-# Optimized for Next.js Static Export (trailingSlash: true)
+# Optimized for Next.js Static Export (trailingSlash: true) + Hybrid Admin Backend
 # ==============================================================================
 
 Options -Indexes +FollowSymLinks
@@ -18,6 +18,8 @@ DirectoryIndex index.html
   # 2. Protect hidden files/folders (allow .well-known for SSL renewal)
   RewriteCond %{REQUEST_URI} !^/\.well-known/ [NC]
   RewriteRule (^|/)\. - [F,L]
+
+  # __ADMIN_REDIRECT_RULES__
 
   # 3. Allow PHP API endpoints and existing files/directories directly
   RewriteCond %{REQUEST_FILENAME} -f [OR]

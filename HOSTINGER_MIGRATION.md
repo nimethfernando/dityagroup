@@ -1,74 +1,54 @@
-# Migrating Ditya Group Frontend from Vercel to Hostinger (GitHub Actions CI/CD)
+# Ditya Group — Hybrid Hostinger Frontend + Vercel Admin & AI Studio Architecture
 
-This repository is configured to automatically build a static Next.js export (`out/`) and deploy it to **Hostinger Shared Hosting** via **GitHub Actions** using non-admin **FTP / FTPS / SFTP** credentials.
-
----
-
-## What Runs on Hostinger Shared Hosting
-- **All public website pages**: Home, About Us, Services, all 7 Ditya Houses (Global Business Network, Wealth, Astroverse, Math, Business, Trading, Tech), Blog & all Blog Posts, Contact Us, Privacy Policy, Terms & Conditions, `sitemap.xml`, `robots.txt`, and `404.html`.
-- **Clean URLs & HTTPS**: Automatically configured via `out/.htaccess`.
-- **Working Contact, Consultation & Newsletter Forms**: Powered by Hostinger's built-in PHP runtime (`out/api/inquiries.php` and `out/api/newsletter.php`), emailing submissions to `groupditya@gmail.com`.
-- **Disabled on FTP-only static hosting**: `/admin/*`, AI Studio, and Next.js Node.js API routes require a Node.js runtime and are automatically excluded from `out/` (while remaining preserved in Git if you later upgrade to Hostinger Node.js Web Hosting or VPS).
+This repository runs a **Hybrid Architecture**:
+- **Public Frontend (`https://dityagroup.com`)**: Fast static Next.js export (`out/`) deployed via **GitHub Actions CI/CD** to **Hostinger Shared Hosting** (`public_html/`).
+- **Admin Portal, AI Studio & Backend (`ADMIN_BACKEND_URL`, e.g. `https://admin.dityagroup.com` or `https://*.vercel.app`)**: Full Next.js App Router server running on **Vercel** connected to **MariaDB**.
+- **Automatic Sync**: Publishing a blog, generating a post in AI Studio, or updating any page in Vercel Admin automatically triggers GitHub Actions (`deploy-hostinger.yml`) so `dityagroup.com` updates live within ~45 seconds.
+- **Seamless Form Persistence**: Consultation, Contact, and Newsletter forms on Hostinger (`api/inquiries.php` & `api/newsletter.php`) forward submissions directly to Vercel's MariaDB API + Nodemailer Gmail SMTP (with automatic PHP `mail()` fallback).
 
 ---
 
-## Step 1: Request Non-Admin FTP Credentials from the Hostinger Account Owner
-Since you are not the Hostinger account admin, ask the account owner to create a scoped FTP account in **Hostinger hPanel**:
-1. Open **hPanel → Websites → Manage (`dityagroup.com`) → Files → FTP Accounts**.
-2. Create a **New FTP Account** (e.g., `deploy`) with Directory set directly to **`public_html`** (or share the existing FTP IP, username, and password).
-3. Ask them for:
-   - **FTP Hostname / IP** (e.g., `ftp.dityagroup.com` or `147.93.x.x`)
-   - **FTP Username** (e.g., `u123456789.deploy`)
-   - **FTP Password**
-   - **Port** (`21` for FTP/FTPS, or `65002` for SFTP)
-   - **Whether the FTP account starts inside `public_html` (`/`), or above it (`/public_html/`)**
+## Step 1: Configure GitHub Repository Secrets & Variables
+Go to **GitHub Repository → Settings → Secrets and variables → Actions**:
 
----
-
-## Step 2: Add GitHub Repository Secrets
-Go to your GitHub Repository → **Settings → Secrets and variables → Actions → New repository secret** and add:
-
-| Secret Name | Required | Example / Notes |
+### Repository Secrets
+| Secret Name | Required | Description |
 |---|---|---|
-| `FTP_SERVER` | **Yes** | Hostinger FTP IP or hostname (e.g., `147.93.xxx.xxx` or `ftp.dityagroup.com`) |
-| `FTP_USERNAME` | **Yes** | Hostinger FTP username (e.g., `u123456789.deploy`) |
-| `FTP_PASSWORD` | **Yes** | Password for the FTP account |
-| `FTP_SERVER_DIR` | Optional | Default `/public_html/` (set to `/` only if a sub-FTP account is already scoped inside `public_html`) |
+| `FTP_SERVER` | **Yes** | Hostinger FTP IP or hostname |
+| `FTP_USERNAME` | **Yes** | Hostinger FTP username |
+| `FTP_PASSWORD` | **Yes** | Hostinger FTP password |
+| `DATABASE_URL` | Recommended | Same MariaDB connection string as Vercel `.env` (bakes live DB blogs & CMS pages into Hostinger HTML) |
+| `FTP_SERVER_DIR` | Optional | Default `/public_html/` (set to `/` only if sub-FTP account is already scoped inside `public_html`) |
 | `FTP_PROTOCOL` | Optional | `ftps` (default, port `21`), `ftp` (port `21`), or `sftp` (port `65002`) |
-| `FTP_PORT` | Optional | Default `21` for `ftps`/`ftp`, or `65002` for `sftp` |
-| `DATABASE_URL` | Optional | If added, GitHub Actions will pull your latest published database blogs & CMS page edits at build time and bake them into the static HTML |
+| `FTP_PORT` | Optional | Default `21` (FTPS/FTP) or `65002` (SFTP) |
 
-*(Optional)* Under **Settings → Secrets and variables → Actions → Variables**, you can also set:
-- `NEXT_PUBLIC_SITE_URL` = `https://www.dityagroup.com`
+### Repository Variables *(Variables tab)*
+| Variable Name | Recommended Value | Purpose |
+|---|---|---|
+| `ADMIN_BACKEND_URL` | `https://admin.dityagroup.com` or `https://your-project.vercel.app` | Enables automatic 302 redirect from `dityagroup.com/admin` to Vercel Admin + routes Hostinger PHP form submissions into MariaDB |
+| `NEXT_PUBLIC_SITE_URL` | `https://www.dityagroup.com` | Canonical & SEO metadata URL |
 
----
-
-## Step 3: Trigger Your First Deployment
-- Push any commit to `main`, **or**
-- Go to **GitHub → Actions → Deploy Static Frontend to Hostinger → Run workflow**.
-
-The workflow automatically:
-1. Installs dependencies (`npm ci`).
-2. Builds the static export (`npm run build:hostinger` -> `./out/`).
-3. Bundles `.htaccess` and PHP form handlers (`api/inquiries.php`, `api/newsletter.php`).
-4. Syncs `./out/` to Hostinger while preserving `.well-known/` (SSL certificates) and `cgi-bin/`.
+> Note: Until `ADMIN_BACKEND_URL` is added, `dityagroup.com/admin` serves a branded Executive Portal bridge page (`/admin/index.html`) instead of a 404.
 
 ---
 
-## Step 4: Switch Domain DNS from Vercel to Hostinger (Zero Downtime)
-Once the first GitHub Actions deploy succeeds:
-1. Verify the files are present in Hostinger's `public_html/`.
-2. Have the Hostinger / domain admin update DNS records for `dityagroup.com`:
-   - Change the root **`A` record (`@`)** from Vercel (`76.76.21.21`) to your **Hostinger server IP**.
-   - Change **`www` `CNAME`** from `cname.vercel-dns.com` to `dityagroup.com` (or an `A` record to the Hostinger IP).
-3. Ensure Hostinger's free **SSL Certificate** is active in **hPanel → Security → SSL**.
-4. Once `https://www.dityagroup.com` loads cleanly from Hostinger, you can disconnect/pause the project in Vercel.
+## Step 2: Connect Your Vercel Admin URL (Two Ways)
+You can keep your existing `https://<project>.vercel.app` domain **or** set up `https://admin.dityagroup.com`:
+1. *(Optional, cleanest URL)* In Vercel Project → **Settings → Domains**, add `admin.dityagroup.com`.
+2. In your DNS manager (Hostinger / Registrar), add a **`CNAME` record**:
+   - **Type:** `CNAME`
+   - **Name / Host:** `admin`
+   - **Target:** `cname.vercel-dns.com`
+3. Set `ADMIN_BACKEND_URL` in GitHub Variables to `https://admin.dityagroup.com` (or your `.vercel.app` URL) and re-run **Deploy Static Frontend to Hostinger**.
 
 ---
 
-## Local Verification
-To test the exact Hostinger static build locally on your machine:
-```bash
-npm run build:hostinger
-```
-This builds `./out/` cleanly and automatically restores your working tree when done.
+## Step 3: Enable Auto-Redeploy to Hostinger on Admin Saves
+1. Create a **GitHub Fine-grained Personal Access Token** (`github.com → Settings → Developer settings → Fine-grained tokens`):
+   - Repository access: `Only select repositories` → `nimethfernando/dityagroup`
+   - Repository permissions: **Actions → Read and write**
+2. Activate it using **either** method:
+   - **In Vercel Dashboard**: Add `GITHUB_DEPLOY_TOKEN` under **Project → Settings → Environment Variables** and redeploy Vercel, **OR**
+   - **In Admin Portal UI**: Sign in to Admin and click **`Sync Hostinger`** in the top header bar → paste your token once under **Auto-Sync Configuration** (stored encrypted with AES-256-GCM).
+
+From then on, every blog published (manual or AI Studio) and every CMS page edit automatically rebuilds and pushes fresh HTML to Hostinger `public_html/`.

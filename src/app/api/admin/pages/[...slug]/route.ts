@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { cookies } from 'next/headers';
 import { verifyAdminToken, ADMIN_COOKIE_NAME } from '@/lib/auth';
@@ -9,6 +9,7 @@ import {
   createDefaultCustomPage,
 } from '@/lib/defaultPageContent';
 import { getPageContent, invalidatePageContentCache } from '@/lib/getPageContent';
+import { triggerHostingerDeploy } from '@/lib/hostingerSync';
 import { revalidatePath } from 'next/cache';
 
 async function checkAdminAuth(req?: NextRequest) {
@@ -292,6 +293,10 @@ export async function PUT(
       console.warn('Revalidation warning:', revalErr);
     }
 
+    after(async () => {
+      await triggerHostingerDeploy(`page:update:${slug}`);
+    });
+
     return NextResponse.json({
       success: true,
       message: `Content for ${pageTitle} has been successfully updated.`,
@@ -355,6 +360,10 @@ export async function DELETE(
     } catch {
       // ignore
     }
+
+    after(async () => {
+      await triggerHostingerDeploy(`page:delete:${slug}`);
+    });
 
     if (pageDef) {
       return NextResponse.json({

@@ -199,19 +199,166 @@ try {
 
   // Inject Hostinger Apache/LiteSpeed .htaccess & PHP form handlers into out/
   console.log('==> [4/5] Copying Hostinger .htaccess & PHP form handlers into out/...');
+  const rawAdminUrl = (process.env.ADMIN_BACKEND_URL || '').trim().replace(/\/+$/, '');
+  const adminBackendUrl = /^https?:\/\/[^/]+/i.test(rawAdminUrl) ? rawAdminUrl : '';
+
+  if (adminBackendUrl) {
+    console.log(`    - Hybrid Admin Backend configured: ${adminBackendUrl}`);
+  } else {
+    console.log('    - ADMIN_BACKEND_URL not set; generating clean /admin/ bridge page (no 404).');
+  }
+
+  const adminRedirectRules = adminBackendUrl
+    ? [
+        '# 2b. Forward /admin and /admin/* to dedicated Vercel Admin & AI Studio backend',
+        `  RewriteRule ^admin/?$ ${adminBackendUrl}/admin [R=302,L,QSA]`,
+        `  RewriteRule ^admin/(.*)$ ${adminBackendUrl}/admin/$1 [R=302,L,QSA]`,
+      ].join('\n')
+    : [
+        '# 2b. Serve branded Admin Portal bridge page for /admin/* until ADMIN_BACKEND_URL is set',
+        '  RewriteRule ^admin/.+$ /admin/index.html [L]',
+      ].join('\n');
+
   const htaccessSrc = path.join(ROOT, 'hostinger', '.htaccess');
   if (fs.existsSync(htaccessSrc)) {
-    fs.copyFileSync(htaccessSrc, path.join(OUT_DIR, '.htaccess'));
+    let htaccessContent = fs.readFileSync(htaccessSrc, 'utf8');
+    htaccessContent = htaccessContent.replace('# __ADMIN_REDIRECT_RULES__', adminRedirectRules);
+    fs.writeFileSync(path.join(OUT_DIR, '.htaccess'), htaccessContent, 'utf8');
     console.log('    - Added out/.htaccess');
+  }
+
+  // Always write a clean /admin/index.html fallback bridge when no automatic redirect target is configured
+  if (!adminBackendUrl) {
+    const adminOutDir = path.join(OUT_DIR, 'admin');
+    fs.mkdirSync(adminOutDir, { recursive: true });
+    const adminBridgeHtml = `<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Executive Admin Portal | Ditya Group</title>
+  <link rel="icon" href="/images/favicon.png" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #072722 0%, #030F0E 65%);
+      color: #f1f5f9;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: #061A17;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 20px;
+      padding: 32px 28px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      text-align: center;
+    }
+    .logo { height: 44px; width: auto; margin: 0 auto 18px; display: block; }
+    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 800; color: #ffffff; }
+    p { margin: 0 0 20px; font-size: 13px; line-height: 1.6; color: #94a3b8; }
+    .form { text-align: left; }
+    label { display: block; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #cbd5e1; margin-bottom: 6px; }
+    input {
+      width: 100%;
+      padding: 11px 13px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      background: #030F0E;
+      color: #ffffff;
+      font-size: 13px;
+      outline: none;
+      margin-bottom: 12px;
+    }
+    input:focus { border-color: #10B981; }
+    .btn {
+      width: 100%;
+      padding: 11px 16px;
+      border: none;
+      border-radius: 10px;
+      background: #059669;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    .btn:hover { background: #047857; }
+    .back {
+      display: inline-block;
+      margin-top: 18px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #34d399;
+      text-decoration: none;
+    }
+    .back:hover { text-decoration: underline; }
+    .err { color: #fca5a5; font-size: 12px; margin: -4px 0 10px; display: none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <img src="/images/logo-white.png" alt="Ditya Group" class="logo" />
+    <h1>Executive Admin Portal</h1>
+    <p>
+      The Admin &amp; AI Studio workspace is served from Ditya Group's dedicated cloud backend.
+      Enter your backend domain below to jump directly to the Admin Portal on this browser.
+    </p>
+    <form class="form" id="portalForm">
+      <label for="backendUrl">Admin Cloud Domain</label>
+      <input id="backendUrl" type="url" required placeholder="https://admin.dityagroup.com" />
+      <div class="err" id="errBox">Please enter a valid https:// URL.</div>
+      <button type="submit" class="btn">Open Admin Portal &rarr;</button>
+    </form>
+    <a href="/" class="back">&larr; Back to Ditya Group Website</a>
+  </div>
+  <script>
+    (function () {
+      var STORAGE_KEY = 'ditya_admin_backend_url';
+      var input = document.getElementById('backendUrl');
+      var err = document.getElementById('errBox');
+      var saved = '';
+      try { saved = localStorage.getItem(STORAGE_KEY) || ''; } catch (e) {}
+      if (saved && /^https:\\/\\//i.test(saved)) {
+        input.value = saved;
+      }
+      document.getElementById('portalForm').addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var raw = (input.value || '').trim().replace(/\\/+$/, '');
+        if (!/^https:\\/\\/[^\\s]+$/i.test(raw)) {
+          err.style.display = 'block';
+          return;
+        }
+        err.style.display = 'none';
+        try { localStorage.setItem(STORAGE_KEY, raw); } catch (e) {}
+        window.location.href = raw + '/admin/login';
+      });
+    })();
+  </script>
+</body>
+</html>`;
+    fs.writeFileSync(path.join(adminOutDir, 'index.html'), adminBridgeHtml, 'utf8');
+    console.log('    - Added out/admin/index.html');
   }
 
   const phpApiSrcDir = path.join(ROOT, 'hostinger', 'api');
   if (fs.existsSync(phpApiSrcDir)) {
     const phpApiOutDir = path.join(OUT_DIR, 'api');
     fs.mkdirSync(phpApiOutDir, { recursive: true });
+    const phpSafeUrl = adminBackendUrl.replace(/'/g, '');
     for (const file of fs.readdirSync(phpApiSrcDir)) {
       if (file.endsWith('.php')) {
-        fs.copyFileSync(path.join(phpApiSrcDir, file), path.join(phpApiOutDir, file));
+        let phpContent = fs.readFileSync(path.join(phpApiSrcDir, file), 'utf8');
+        phpContent = phpContent.replaceAll('__ADMIN_BACKEND_URL__', phpSafeUrl);
+        fs.writeFileSync(path.join(phpApiOutDir, file), phpContent, 'utf8');
         console.log(`    - Added out/api/${file}`);
       }
     }

@@ -1,7 +1,8 @@
 <?php
 /**
  * Ditya Group — Hostinger Shared Hosting Inquiry & Consultation Handler
- * Replaces /api/inquiries when deployed as a static Next.js export on Hostinger.
+ * Forwards leads to the Vercel Admin API (/api/inquiries) so they save into MariaDB
+ * and appear in /admin/inquiries + trigger Gmail SMTP alerts, with PHP mail() fallback.
  */
 
 header('Content-Type: application/json; charset=utf-8');
@@ -40,22 +41,64 @@ $source = clean_line($data['source'] ?? 'Website Form', 100);
 $message = trim(strip_tags((string)($data['message'] ?? '')));
 $message = mb_substr($message, 0, 3000);
 
-if ($name === '' || $email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+if ($phone === '' || $email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
     http_response_code(400);
     echo json_encode([
         'success' => false,
-        'message' => 'Please provide a valid name and email address.',
+        'message' => 'Please provide a valid phone number and email address.',
     ]);
     exit;
 }
 
+$adminBackendUrl = '__ADMIN_BACKEND_URL__';
+if ($adminBackendUrl === '__ADMIN_BACKEND_' . 'URL__') {
+    $adminBackendUrl = '';
+}
+$adminBackendUrl = rtrim($adminBackendUrl, '/');
+
+// 1. Forward to Vercel Backend API so lead is stored in MariaDB & sent via Nodemailer SMTP
+if ($adminBackendUrl !== '' && function_exists('curl_init')) {
+    $ch = curl_init($adminBackendUrl . '/api/inquiries');
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_HTTPHEADER => [
+            'Content-Type: application/json',
+            'Accept: application/json',
+        ],
+        CURLOPT_POSTFIELDS => json_encode([
+            'name' => $name ?: 'Website Visitor',
+            'phone' => $phone,
+            'email' => $email,
+            'service' => $service,
+            'message' => $message,
+            'source' => $source,
+        ]),
+        CURLOPT_TIMEOUT => 8,
+        CURLOPT_CONNECTTIMEOUT => 5,
+    ]);
+    $remoteBody = curl_exec($ch);
+    $remoteCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($remoteCode >= 200 && $remoteCode < 300 && is_string($remoteBody)) {
+        $decoded = json_decode($remoteBody, true);
+        if (is_array($decoded) && !empty($decoded['success'])) {
+            http_response_code($remoteCode);
+            echo $remoteBody;
+            exit;
+        }
+    }
+}
+
+// 2. Fallback: Direct PHP mail() notification on Hostinger
 $to = 'groupditya@gmail.com';
 $host = preg_replace('/[^a-zA-Z0-9.-]/', '', $_SERVER['HTTP_HOST'] ?? 'dityagroup.com');
 $host = preg_replace('/^www\./i', '', $host);
 $fromEmail = 'noreply@' . ($host ?: 'dityagroup.com');
 
-$subject = "New Inquiry: {$name} ({$service})";
-$safeName = htmlspecialchars($name, ENT_QUOTES, 'UTF-8');
+$subject = "New Inquiry: " . ($name ?: $email) . " ({$service})";
+$safeName = htmlspecialchars($name ?: 'Website Visitor', ENT_QUOTES, 'UTF-8');
 $safePhone = htmlspecialchars($phone ?: 'Not provided', ENT_QUOTES, 'UTF-8');
 $safeEmail = htmlspecialchars($email, ENT_QUOTES, 'UTF-8');
 $safeService = htmlspecialchars($service, ENT_QUOTES, 'UTF-8');

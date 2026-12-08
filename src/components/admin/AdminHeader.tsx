@@ -12,13 +12,16 @@ import {
   KeyRound,
   ExternalLink,
   LogOut,
+  Rocket,
 } from 'lucide-react';
 import ChangePasswordModal from './ChangePasswordModal';
+import HostingerSyncModal from './HostingerSyncModal';
 
 export default function AdminHeader() {
   const pathname = usePathname();
   const router = useRouter();
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
+  const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
 
   const handleLogout = async () => {
     await fetch('/api/admin/logout', { method: 'POST' });
@@ -31,6 +34,8 @@ export default function AdminHeader() {
     { title: 'Articles & Blogs', href: '/admin/blogs', icon: BookOpen },
     { title: 'AI Studio', href: '/admin/ai', icon: Sparkles },
   ];
+
+  const liveSiteUrl = process.env.NEXT_PUBLIC_SITE_URL || '/';
 
   return (
     <>
@@ -74,7 +79,16 @@ export default function AdminHeader() {
           </nav>
 
           {/* Action Buttons */}
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center space-x-2.5">
+            <button
+              onClick={() => setIsSyncModalOpen(true)}
+              className="p-2 rounded-asymmetric bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-200 transition-colors cursor-pointer text-xs flex items-center space-x-1.5 font-bold"
+              title="Sync Blogs & CMS Changes to Hostinger Live Site"
+            >
+              <Rocket className="w-3.5 h-3.5 text-[#10B981]" />
+              <span className="hidden lg:inline">Sync Hostinger</span>
+            </button>
+
             <button
               onClick={() => setIsPasswordModalOpen(true)}
               className="p-2 rounded-asymmetric bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer text-xs flex items-center space-x-1.5 font-medium"
@@ -85,7 +99,7 @@ export default function AdminHeader() {
             </button>
 
             <a
-              href="/"
+              href={liveSiteUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="p-2 rounded-asymmetric bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer text-xs flex items-center space-x-1.5 font-medium"
@@ -107,6 +121,12 @@ export default function AdminHeader() {
         </div>
       </header>
 
+      {/* Hostinger Live Sync Modal */}
+      <HostingerSyncModal
+        isOpen={isSyncModalOpen}
+        onClose={() => setIsSyncModalOpen(false)}
+      />
+
       {/* Change Password Modal */}
       <ChangePasswordModal
         isOpen={isPasswordModalOpen}
@@ -115,4 +135,3 @@ export default function AdminHeader() {
     </>
   );
 }
-

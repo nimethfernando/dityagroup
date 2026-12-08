@@ -6,7 +6,6 @@ import Image from 'next/image';
 import { usePathname } from 'next/navigation';
 import { ChevronDown, Menu, X } from 'lucide-react';
 import { useConsultation } from '@/contexts/ConsultationContext';
-import { useTheme } from '@/contexts/ThemeContext';
 import { useLanguage } from '@/contexts/LanguageContext';
 import LanguageToggle from './LanguageToggle';
 import ThemeToggle from './ThemeToggle';
@@ -19,7 +18,6 @@ interface NavbarProps {
 export default function Navbar({ onOpenConsultation }: NavbarProps) {
   const pathname = usePathname();
   const { openModal } = useConsultation();
-  const { theme } = useTheme();
   const { t } = useLanguage();
   const [isScrolled, setIsScrolled] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -48,6 +46,19 @@ export default function Navbar({ onOpenConsultation }: NavbarProps) {
     };
   }, []);
 
+  useEffect(() => {
+    const handleScroll = () => {
+      setIsScrolled(window.scrollY > 20);
+    };
+    window.addEventListener('scroll', handleScroll);
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
+
+  useEffect(() => {
+    setIsMobileMenuOpen(false);
+    setIsServicesOpen(false);
+  }, [pathname]);
+
   if (pathname.startsWith('/admin')) {
     return null;
   }
@@ -72,19 +83,6 @@ export default function Navbar({ onOpenConsultation }: NavbarProps) {
     handleOpenConsultation();
   };
 
-  useEffect(() => {
-    const handleScroll = () => {
-      setIsScrolled(window.scrollY > 20);
-    };
-    window.addEventListener('scroll', handleScroll);
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, []);
-
-  useEffect(() => {
-    setIsMobileMenuOpen(false);
-    setIsServicesOpen(false);
-  }, [pathname]);
-
   const serviceHouses = [
     { title: t('house.gbn'), href: '/global-business-network' },
     { title: t('house.wealth'), href: '/ditya-wealth-house' },
@@ -101,10 +99,8 @@ export default function Navbar({ onOpenConsultation }: NavbarProps) {
     return false;
   };
 
-  const isDark = theme === 'dark';
-  const logoSrc = isDark
-    ? (headerContent.logo?.darkLogoUrl || '/images/logo-white.png')
-    : (headerContent.logo?.lightLogoUrl || '/images/logo.png');
+  const lightLogoSrc = headerContent.logo?.lightLogoUrl || '/images/logo.png';
+  const darkLogoSrc = headerContent.logo?.darkLogoUrl || '/images/logo-white.png';
   const logoAlt = headerContent.logo?.altText || 'Ditya Group Logo';
 
   return (
@@ -116,16 +112,24 @@ export default function Navbar({ onOpenConsultation }: NavbarProps) {
       }`}
     >
       <div className="max-w-[1140px] mx-auto px-3 sm:px-4 flex items-center justify-between">
-        {/* Brand Logo - Switches to crisp white in Dark Mode or Custom Logo */}
+        {/* Brand Logo - Uses CSS dark: classes so SSR/dark mode never flashes dark text on dark header */}
         <Link href="/" className="flex items-center space-x-3 group shrink-0">
           <div className="relative h-8 sm:h-11 md:h-12 w-28 sm:w-44 md:w-56 transition-transform group-hover:scale-[1.01]">
             <Image
-              src={logoSrc}
+              src={lightLogoSrc}
               alt={logoAlt}
               fill
-              className="object-contain object-left"
+              className="object-contain object-left block dark:hidden"
               priority
-              unoptimized={logoSrc.startsWith('data:')}
+              unoptimized={lightLogoSrc.startsWith('data:')}
+            />
+            <Image
+              src={darkLogoSrc}
+              alt={logoAlt}
+              fill
+              className="object-contain object-left hidden dark:block"
+              priority
+              unoptimized={darkLogoSrc.startsWith('data:')}
             />
           </div>
         </Link>
