@@ -33,7 +33,7 @@ Go to your GitHub Repository → **Settings → Secrets and variables → Action
 | `FTP_SERVER` | **Yes** | Hostinger FTP IP or hostname (e.g., `147.93.xxx.xxx` or `ftp.dityagroup.com`) |
 | `FTP_USERNAME` | **Yes** | Hostinger FTP username (e.g., `u123456789.deploy`) |
 | `FTP_PASSWORD` | **Yes** | Password for the FTP account |
-| `FTP_SERVER_DIR` | Optional | Default `/` (use `/` if the sub-FTP account is already scoped to `public_html`; use `/public_html/` if using the main account) |
+| `FTP_SERVER_DIR` | Optional | Default `/public_html/` (set to `/` only if a sub-FTP account is already scoped inside `public_html`) |
 | `FTP_PROTOCOL` | Optional | `ftps` (default, port `21`), `ftp` (port `21`), or `sftp` (port `65002`) |
 | `FTP_PORT` | Optional | Default `21` for `ftps`/`ftp`, or `65002` for `sftp` |
 | `DATABASE_URL` | Optional | If added, GitHub Actions will pull your latest published database blogs & CMS page edits at build time and bake them into the static HTML |

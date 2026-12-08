@@ -64,7 +64,7 @@ jobs:
             PORT="${FTP_PORT:-21}"
           fi
 
-          REMOTE_DIR="${FTP_SERVER_DIR:-/}"
+          REMOTE_DIR="${FTP_SERVER_DIR:-/public_html/}"
           case "$REMOTE_DIR" in
             */) ;;
             *) REMOTE_DIR="${REMOTE_DIR}/" ;;
