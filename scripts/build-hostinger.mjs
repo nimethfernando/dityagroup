@@ -199,8 +199,23 @@ try {
 
   // Inject Hostinger Apache/LiteSpeed .htaccess & PHP form handlers into out/
   console.log('==> [4/5] Copying Hostinger .htaccess & PHP form handlers into out/...');
-  const rawAdminUrl = (process.env.ADMIN_BACKEND_URL || '').trim().replace(/\/+$/, '');
-  const adminBackendUrl = /^https?:\/\/[^/]+/i.test(rawAdminUrl) ? rawAdminUrl : '';
+  const rawAdminUrl = (process.env.ADMIN_BACKEND_URL || '').trim();
+  let adminBackendUrl = '';
+  if (rawAdminUrl) {
+    try {
+      const parsedAdmin = new URL(
+        /^https?:\/\//i.test(rawAdminUrl) ? rawAdminUrl : `https://${rawAdminUrl}`
+      );
+      const hostLower = parsedAdmin.hostname.toLowerCase();
+      if (hostLower !== 'dityagroup.com' && hostLower !== 'www.dityagroup.com') {
+        adminBackendUrl = parsedAdmin.origin;
+      } else {
+        console.warn('    ! Ignoring ADMIN_BACKEND_URL pointing to public frontend domain to prevent redirect loops.');
+      }
+    } catch {
+      console.warn('    ! Invalid ADMIN_BACKEND_URL ignored.');
+    }
+  }
 
   if (adminBackendUrl) {
     console.log(`    - Hybrid Admin Backend configured: ${adminBackendUrl}`);
@@ -309,13 +324,13 @@ try {
     <img src="/images/logo-white.png" alt="Ditya Group" class="logo" />
     <h1>Executive Admin Portal</h1>
     <p>
-      The Admin &amp; AI Studio workspace is served from Ditya Group's dedicated cloud backend.
-      Enter your backend domain below to jump directly to the Admin Portal on this browser.
+      Your public site runs as a fast static build on Hostinger, while the Admin Panel &amp; AI Studio run on Vercel.
+      Enter your Vercel backend domain once below to open Admin directly.
     </p>
     <form class="form" id="portalForm">
-      <label for="backendUrl">Admin Cloud Domain</label>
-      <input id="backendUrl" type="url" required placeholder="https://admin.dityagroup.com" />
-      <div class="err" id="errBox">Please enter a valid https:// URL.</div>
+      <label for="backendUrl">Vercel Admin Domain</label>
+      <input id="backendUrl" type="text" required placeholder="https://dityagroup.vercel.app" />
+      <div class="err" id="errBox">Please enter a valid Vercel or admin subdomain URL (e.g. https://dityagroup.vercel.app).</div>
       <button type="submit" class="btn">Open Admin Portal &rarr;</button>
     </form>
     <a href="/" class="back">&larr; Back to Ditya Group Website</a>
@@ -328,18 +343,41 @@ try {
       var saved = '';
       try { saved = localStorage.getItem(STORAGE_KEY) || ''; } catch (e) {}
       if (saved && /^https:\\/\\//i.test(saved)) {
-        input.value = saved;
+        try {
+          var savedHost = new URL(saved).hostname.toLowerCase();
+          if (savedHost !== 'dityagroup.com' && savedHost !== 'www.dityagroup.com') {
+            input.value = saved;
+          }
+        } catch (e) {}
       }
       document.getElementById('portalForm').addEventListener('submit', function (ev) {
         ev.preventDefault();
-        var raw = (input.value || '').trim().replace(/\\/+$/, '');
-        if (!/^https:\\/\\/[^\\s]+$/i.test(raw)) {
+        var raw = (input.value || '').trim();
+        if (!raw) {
+          err.style.display = 'block';
+          return;
+        }
+        if (!/^https?:\\/\\//i.test(raw)) {
+          raw = 'https://' + raw;
+        }
+        var parsed;
+        try {
+          parsed = new URL(raw);
+        } catch (e) {
+          err.textContent = 'Please enter a valid URL (e.g. https://dityagroup.vercel.app).';
+          err.style.display = 'block';
+          return;
+        }
+        var host = parsed.hostname.toLowerCase();
+        if (host === 'dityagroup.com' || host === 'www.dityagroup.com') {
+          err.textContent = 'dityagroup.com is the static Hostinger frontend. Enter your Vercel URL (e.g. *.vercel.app or admin.dityagroup.com).';
           err.style.display = 'block';
           return;
         }
         err.style.display = 'none';
-        try { localStorage.setItem(STORAGE_KEY, raw); } catch (e) {}
-        window.location.href = raw + '/admin/login';
+        var origin = parsed.origin;
+        try { localStorage.setItem(STORAGE_KEY, origin); } catch (e) {}
+        window.location.href = origin + '/admin/login';
       });
     })();
   </script>
