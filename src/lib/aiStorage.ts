@@ -95,18 +95,25 @@ const CACHE_DIR = path.join(os.tmpdir(), 'ditya_ai_store');
 const memoryStore = new Map<string, { data: unknown; expiry: number }>();
 const MEMORY_TTL_MS = 1000 * 60 * 10; // 10 minutes
 
-// Derive a deterministic 32-byte encryption key from the server secret
-function getEncryptionKey(): Buffer {
+// Derive deterministic 32-byte encryption keys compatible across Node.js & Hostinger PHP
+function getLegacyScryptKey(): Buffer {
   const secret =
     process.env.ADMIN_JWT_SECRET || 'fallback-secret-key-min-32-characters-long';
   return crypto.scryptSync(secret, 'ditya-ai-studio-v1-salt', 32);
 }
 
+function getPortablePbkdf2Key(): Buffer {
+  const secret =
+    process.env.ADMIN_JWT_SECRET || 'fallback-secret-key-min-32-characters-long';
+  return crypto.pbkdf2Sync(secret, 'ditya-ai-studio-php-v1', 10000, 32, 'sha256');
+}
+
 /**
- * Encrypt sensitive strings (such as AI API keys) using AES-256-GCM
+ * Encrypt sensitive strings (such as AI API keys) using portable AES-256-GCM
+ * readable by both Node.js and Hostinger PHP 8.
  */
 export function encryptSecret(plaintext: string): string {
-  const key = getEncryptionKey();
+  const key = getPortablePbkdf2Key();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([
@@ -114,19 +121,31 @@ export function encryptSecret(plaintext: string): string {
     cipher.final(),
   ]);
   const authTag = cipher.getAuthTag();
-  return `${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
+  return `phpgcm:${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
 }
 
 /**
- * Decrypt AES-256-GCM payload back to plaintext
+ * Decrypt AES-256-GCM payload back to plaintext (supports both phpgcm: and legacy scrypt format)
  */
 export function decryptSecret(payload: string): string {
   if (!payload) return '';
   try {
     const parts = payload.split(':');
-    if (parts.length !== 3) return '';
-    const [ivHex, authTagHex, encryptedHex] = parts;
-    const key = getEncryptionKey();
+    let key: Buffer;
+    let ivHex: string;
+    let authTagHex: string;
+    let encryptedHex: string;
+
+    if (parts.length === 4 && parts[0] === 'phpgcm') {
+      [, ivHex, authTagHex, encryptedHex] = parts;
+      key = getPortablePbkdf2Key();
+    } else if (parts.length === 3) {
+      [ivHex, authTagHex, encryptedHex] = parts;
+      key = getLegacyScryptKey();
+    } else {
+      return '';
+    }
+
     const decipher = crypto.createDecipheriv(
       'aes-256-gcm',
       key,

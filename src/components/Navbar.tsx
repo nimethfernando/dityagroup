@@ -28,7 +28,6 @@ export default function Navbar({ onOpenConsultation }: NavbarProps) {
   );
 
   useEffect(() => {
-    if (process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true') return;
     let isMounted = true;
     fetch('/api/header')
       .then((res) => res.json())

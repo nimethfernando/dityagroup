@@ -85,11 +85,7 @@ export default function ContactUsClient({ content }: ContactUsClientProps) {
     setErrorMsg(null);
 
     try {
-      const inquiryEndpoint =
-        process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true'
-          ? '/api/inquiries.php'
-          : '/api/inquiries';
-      const res = await fetch(inquiryEndpoint, {
+      const res = await fetch('/api/inquiries', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useRouter } from 'next/navigation';
@@ -23,6 +23,25 @@ export default function AdminHeader() {
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
 
+  // Enforce client-side session guard when hosted statically on Hostinger
+  useEffect(() => {
+    let active = true;
+    fetch('/api/admin/profile', { cache: 'no-store' })
+      .then((res) => {
+        if (active && res.status === 401) {
+          const target =
+            typeof window !== 'undefined' ? window.location.pathname : '/admin/inquiries';
+          router.replace(`/admin/login?redirect=${encodeURIComponent(target)}`);
+        }
+      })
+      .catch(() => {
+        // ignore network glitches
+      });
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
   const handleLogout = async () => {
     await fetch('/api/admin/logout', { method: 'POST' });
     router.push('/admin/login');
@@ -35,7 +54,7 @@ export default function AdminHeader() {
     { title: 'AI Studio', href: '/admin/ai', icon: Sparkles },
   ];
 
-  const liveSiteUrl = process.env.NEXT_PUBLIC_SITE_URL || '/';
+  const liveSiteUrl = '/';
 
   return (
     <>

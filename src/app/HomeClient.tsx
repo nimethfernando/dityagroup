@@ -44,6 +44,23 @@ interface HomeClientProps {
 
 export default function HomeClient({ content, latestBlogs }: HomeClientProps) {
   const { openModal } = useConsultation();
+  const [liveBlogs, setLiveBlogs] = React.useState<HomeClientBlog[] | undefined>(latestBlogs);
+
+  React.useEffect(() => {
+    if (process.env.NEXT_PUBLIC_STATIC_EXPORT !== 'true') return;
+    let active = true;
+    fetch('/api/blogs?limit=3', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (active && json?.success && Array.isArray(json.data) && json.data.length > 0) {
+          setLiveBlogs(json.data.slice(0, 3));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <div className="flex flex-col w-full overflow-hidden bg-white dark:bg-[#030F0E] transition-colors duration-200">
@@ -934,7 +951,7 @@ export default function HomeClient({ content, latestBlogs }: HomeClientProps) {
               'Harness copper water solar charging to boost mental sharpness, metabolic harmony, and purposeful daily alignment.',
           },
         ];
-        const displayBlogs = latestBlogs && latestBlogs.length > 0 ? latestBlogs : fallbackBlogs;
+        const displayBlogs = liveBlogs && liveBlogs.length > 0 ? liveBlogs : fallbackBlogs;
 
         return (
           <section className="py-24 bg-[#F8F9FB] dark:bg-[#030F0E] border-t border-gray-100 dark:border-white/10 transition-colors duration-200">

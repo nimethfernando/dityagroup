@@ -12,6 +12,10 @@ dist/
 
 # Environment Variables (Keep .env secret, only commit .env.example)
 .env
+
+# Generated Hostinger PHP config & compiled defaults (built at CI/build time)
+hostinger/api/_config.php
+hostinger/api/_defaults.json
 .env*.local
 .env.development.local
 .env.test.local

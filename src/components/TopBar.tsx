@@ -20,7 +20,6 @@ export default function TopBar() {
   }>({});
 
   useEffect(() => {
-    if (process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true') return;
     let isMounted = true;
     fetch('/api/footer')
       .then((res) => (res.ok ? res.json() : null))

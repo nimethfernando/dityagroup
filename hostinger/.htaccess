@@ -1,6 +1,6 @@
 # ==============================================================================
 # Ditya Group — Hostinger Shared Hosting (Apache / LiteSpeed) Configuration
-# Optimized for Next.js Static Export (trailingSlash: true) + Hybrid Admin Backend
+# 100% Native Next.js Static Export (Public + Admin) + Unified PHP 8 / MariaDB API
 # ==============================================================================
 
 Options -Indexes +FollowSymLinks
@@ -19,16 +19,25 @@ DirectoryIndex index.html
   RewriteCond %{REQUEST_URI} !^/\.well-known/ [NC]
   RewriteRule (^|/)\. - [F,L]
 
-  # __ADMIN_REDIRECT_RULES__
+  # 3. Protect internal PHP config, helpers, and defaults bundle from HTTP access
+  RewriteRule ^api/router\.php$ - [L]
+  RewriteRule ^api/(_.*|.*\.json)$ - [F,L]
 
-  # 3. Allow PHP API endpoints and existing files/directories directly
+  # 4. Route all /api/* and /api/admin/* endpoints to native PHP 8 / MariaDB router
+  RewriteRule ^api/(.*)$ /api/router.php?__route=$1 [QSA,L]
+
+  # 5. Serve existing static files and directories directly
   RewriteCond %{REQUEST_FILENAME} -f [OR]
   RewriteCond %{REQUEST_FILENAME} -d
   RewriteRule ^ - [L]
 
-  # 4. Serve clean extensionless URLs if a matching .html file exists
+  # 6. Serve clean extensionless URLs if a matching .html file exists
   RewriteCond %{REQUEST_FILENAME}.html -f
   RewriteRule ^(.*)$ $1.html [L]
+
+  # 7. Dynamic SPA fallbacks for freshly created blogs or custom CMS subpages
+  RewriteRule ^admin/pages/.+$ /admin/pages/home/index.html [L]
+  RewriteRule ^blog/[^/]+/?$ /blog/anatomy-of-high-trust-business-networks/index.html [L]
 </IfModule>
 
 # Custom Next.js 404 Page

@@ -1,4 +1,4 @@
-name: Deploy Static Frontend to Hostinger
+name: Deploy Full Site & PHP Backend to Hostinger
 
 on:
   push:
@@ -87,8 +87,11 @@ jobs:
       - name: Build Hostinger static export (out/)
         env:
           NEXT_PUBLIC_SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL || 'https://www.dityagroup.com' }}
-          ADMIN_BACKEND_URL: ${{ vars.ADMIN_BACKEND_URL || secrets.ADMIN_BACKEND_URL || '' }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ADMIN_JWT_SECRET: ${{ secrets.ADMIN_JWT_SECRET }}
+          EMAIL_USER: ${{ secrets.EMAIL_USER }}
+          EMAIL_PASS: ${{ secrets.EMAIL_PASS }}
+          GITHUB_DEPLOY_TOKEN: ${{ secrets.GITHUB_DEPLOY_TOKEN }}
         run: npm run build:hostinger
 
       - name: Deploy via FTPS / FTP (Hostinger FTP Account)

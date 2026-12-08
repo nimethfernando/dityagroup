@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { Lock, Mail, KeyRound, ArrowRight, AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
@@ -18,6 +18,21 @@ export default function AdminLoginPage() {
   const [otpSent, setOtpSent] = useState(false);
   const [otp, setOtp] = useState('');
   const [newPassword, setNewPassword] = useState('');
+
+  // Redirect already-authenticated admins to the dashboard on Hostinger static hosting
+  useEffect(() => {
+    let active = true;
+    fetch('/api/admin/profile', { cache: 'no-store' })
+      .then((res) => {
+        if (active && res.ok) {
+          router.replace('/admin/inquiries');
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [router]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();

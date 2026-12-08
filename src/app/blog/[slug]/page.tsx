@@ -163,6 +163,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
         dangerouslySetInnerHTML={{ __html: JSON.stringify(blogJsonLd) }}
       />
       <BlogPostClient
+        slug={slug}
         post={post}
         recentPosts={recentPosts}
         categories={categories}

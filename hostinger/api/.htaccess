@@ -1,0 +1,13 @@
+# Block direct HTTP access to internal config & library files inside /api/
+<IfModule mod_authz_core.c>
+  <FilesMatch "^(_.*|.*\.json)$">
+    Require all denied
+  </FilesMatch>
+</IfModule>
+
+<IfModule !mod_authz_core.c>
+  <FilesMatch "^(_.*|.*\.json)$">
+    Order allow,deny
+    Deny from all
+  </FilesMatch>
+</IfModule>

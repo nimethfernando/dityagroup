@@ -35,24 +35,42 @@ interface BlogListingClientProps {
 
 export default function BlogListingClient({ initialPosts }: BlogListingClientProps) {
   const { openModal } = useConsultation();
+  const [posts, setPosts] = useState<BlogPostItem[]>(initialPosts);
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  // On static Hostinger export, hydrate freshly published blogs immediately via PHP /api/blogs
+  React.useEffect(() => {
+    if (process.env.NEXT_PUBLIC_STATIC_EXPORT !== 'true') return;
+    let active = true;
+    fetch('/api/blogs', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (active && json?.success && Array.isArray(json.data) && json.data.length > 0) {
+          setPosts(json.data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Extract unique categories and counts
   const categoriesWithCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    initialPosts.forEach((post) => {
+    posts.forEach((post) => {
       const cat = post.category || 'General';
       counts[cat] = (counts[cat] || 0) + 1;
     });
     return counts;
-  }, [initialPosts]);
+  }, [posts]);
 
   const categories = useMemo(() => Object.keys(categoriesWithCounts), [categoriesWithCounts]);
 
   // Filter posts
   const filteredPosts = useMemo(() => {
-    return initialPosts.filter((post) => {
+    return posts.filter((post) => {
       const matchesCategory =
         selectedCategory === 'ALL' || post.category === selectedCategory;
       const matchesSearch =
@@ -61,10 +79,10 @@ export default function BlogListingClient({ initialPosts }: BlogListingClientPro
         post.excerpt.toLowerCase().includes(searchQuery.toLowerCase());
       return matchesCategory && matchesSearch;
     });
-  }, [initialPosts, selectedCategory, searchQuery]);
+  }, [posts, selectedCategory, searchQuery]);
 
   // Recent posts for sidebar (first 3)
-  const recentPosts = initialPosts.slice(0, 3);
+  const recentPosts = posts.slice(0, 3);
 
   return (
     <div className="pb-20 bg-[#FBFBFB] dark:bg-[#030F0E] text-[#041614] dark:text-gray-100 transition-colors duration-200">
@@ -119,7 +137,7 @@ export default function BlogListingClient({ initialPosts }: BlogListingClientPro
                       : 'bg-white dark:bg-[#061A17] text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/10 border border-gray-200 dark:border-white/10'
                   }`}
                 >
-                  All ({initialPosts.length})
+                  All ({posts.length})
                 </button>
                 {categories.map((cat) => (
                   <button

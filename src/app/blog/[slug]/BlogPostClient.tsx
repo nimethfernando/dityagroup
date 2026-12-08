@@ -37,17 +37,46 @@ export interface SidebarRecentPost {
 }
 
 interface BlogPostClientProps {
+  slug?: string;
   post: SinglePostData;
   recentPosts: SidebarRecentPost[];
   categories: { name: string; count: number }[];
 }
 
 export default function BlogPostClient({
-  post,
-  recentPosts,
+  slug,
+  post: initialPost,
+  recentPosts: initialRecentPosts,
   categories,
 }: BlogPostClientProps) {
   const { openModal } = useConsultation();
+  const [post, setPost] = React.useState<SinglePostData>(initialPost);
+  const [recentPosts, setRecentPosts] = React.useState<SidebarRecentPost[]>(initialRecentPosts);
+
+  React.useEffect(() => {
+    setPost(initialPost);
+    setRecentPosts(initialRecentPosts);
+  }, [initialPost, initialRecentPosts]);
+
+  // On static Hostinger export, hydrate freshly published DB blogs dynamically if URL slug differs or needs live refresh
+  React.useEffect(() => {
+    if (process.env.NEXT_PUBLIC_STATIC_EXPORT !== 'true' || typeof window === 'undefined') return;
+    const match = window.location.pathname.match(/^\/blog\/([^/]+)\/?$/);
+    const activeSlug = match?.[1] ? decodeURIComponent(match[1]) : slug;
+    if (!activeSlug) return;
+
+    fetch(`/api/blogs?slug=${encodeURIComponent(activeSlug)}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json?.success && json?.data?.post) {
+          setPost(json.data.post);
+          if (Array.isArray(json.data.recentPosts)) {
+            setRecentPosts(json.data.recentPosts);
+          }
+        }
+      })
+      .catch(() => {});
+  }, [slug]);
 
   return (
     <div className="pb-20 bg-white dark:bg-[#030F0E] text-[#041614] dark:text-gray-100 transition-colors duration-200">
