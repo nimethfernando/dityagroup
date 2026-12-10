@@ -311,7 +311,7 @@ return [
     '404.html',
     'about-us/index.html',
     'blog/index.html',
-    'blog/anatomy-of-high-trust-business-networks/index.html',
+    'blog/powerful-remedy-to-remove-negative-energy-and-attract-success-in-life/index.html',
     'contact-us/index.html',
     'services/index.html',
     'admin/index.html',

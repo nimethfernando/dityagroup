@@ -37,7 +37,7 @@ DirectoryIndex index.html
 
   # 7. Dynamic SPA fallbacks for freshly created blogs or custom CMS subpages
   RewriteRule ^admin/pages/.+$ /admin/pages/home/index.html [L]
-  RewriteRule ^blog/[^/]+/?$ /blog/anatomy-of-high-trust-business-networks/index.html [L]
+  RewriteRule ^blog/[^/]+/?$ /blog/powerful-remedy-to-remove-negative-energy-and-attract-success-in-life/index.html [L]
 </IfModule>
 
 # Custom Next.js 404 Page
