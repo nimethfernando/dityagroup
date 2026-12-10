@@ -16,6 +16,9 @@ if ($method === 'OPTIONS') {
     http_response_code(204);
     exit;
 }
+if ($method === 'HEAD') {
+    $method = 'GET';
+}
 
 $rawRoute = (string)($_GET['__route'] ?? '');
 if ($rawRoute === '') {

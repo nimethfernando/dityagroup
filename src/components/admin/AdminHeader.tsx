@@ -59,10 +59,10 @@ export default function AdminHeader() {
   return (
     <>
       <header className="bg-[#041614] text-white py-3 px-4 lg:px-6 shadow-md border-b border-white/10 sticky top-0 z-30">
-        <div className="max-w-[1440px] mx-auto flex flex-wrap lg:flex-nowrap items-center justify-between gap-3">
+        <div className="max-w-[1440px] mx-auto flex flex-wrap md:flex-nowrap items-center justify-between gap-2.5 lg:gap-4">
           {/* Brand & Badge */}
-          <div className="flex items-center space-x-3 shrink-0">
-            <div className="relative h-8 w-32 sm:w-36">
+          <div className="flex items-center space-x-2.5 shrink-0">
+            <div className="relative h-8 w-28 sm:w-32 lg:w-36">
               <Image
                 src="/images/logo-white.png"
                 alt="Ditya Group"
@@ -70,13 +70,13 @@ export default function AdminHeader() {
                 className="object-contain object-left"
               />
             </div>
-            <span className="text-[10px] bg-[#059669] text-white px-2 py-0.5 rounded font-extrabold uppercase tracking-wider">
+            <span className="hidden xl:inline-flex text-[10px] bg-[#059669] text-white px-2 py-0.5 rounded font-extrabold uppercase tracking-wider whitespace-nowrap">
               Admin Portal
             </span>
           </div>
 
           {/* Nav Tabs */}
-          <nav className="flex items-center space-x-1 sm:space-x-2">
+          <nav className="flex items-center space-x-1 sm:space-x-1.5 overflow-x-auto max-w-full">
             {navLinks.map((link) => {
               const Icon = link.icon;
               const active = pathname === link.href || pathname.startsWith(`${link.href}/`);
@@ -84,13 +84,13 @@ export default function AdminHeader() {
                 <Link
                   key={link.href}
                   href={link.href}
-                  className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-asymmetric text-xs font-bold transition-colors ${
+                  className={`flex items-center space-x-1.5 px-2.5 lg:px-3 py-1.5 rounded-asymmetric text-xs font-bold whitespace-nowrap transition-colors ${
                     active
                       ? 'bg-[#059669] text-white shadow-sm'
                       : 'text-gray-300 hover:text-white hover:bg-white/5'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
                   <span>{link.title}</span>
                 </Link>
               );
@@ -98,10 +98,10 @@ export default function AdminHeader() {
           </nav>
 
           {/* Action Buttons */}
-          <div className="flex items-center space-x-2 shrink-0">
+          <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
             <button
               onClick={() => setIsSyncModalOpen(true)}
-              className="p-2 rounded-asymmetric bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-200 transition-colors cursor-pointer text-xs flex items-center space-x-1.5 font-bold"
+              className="p-2 rounded-asymmetric bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-200 transition-colors cursor-pointer text-xs flex items-center space-x-1.5 font-bold whitespace-nowrap"
               title="Sync Blogs & CMS Changes to Hostinger Live Site"
             >
               <Rocket className="w-3.5 h-3.5 text-[#10B981]" />
@@ -110,7 +110,7 @@ export default function AdminHeader() {
 
             <button
               onClick={() => setIsPasswordModalOpen(true)}
-              className="p-2 rounded-asymmetric bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer text-xs flex items-center space-x-1.5 font-medium"
+              className="p-2 rounded-asymmetric bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer text-xs flex items-center space-x-1.5 font-medium whitespace-nowrap"
               title="Change Password with OTP or Current Password"
             >
               <KeyRound className="w-3.5 h-3.5 text-[#059669]" />
@@ -121,7 +121,7 @@ export default function AdminHeader() {
               href={liveSiteUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="p-2 rounded-asymmetric bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer text-xs flex items-center space-x-1.5 font-medium"
+              className="p-2 rounded-asymmetric bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer text-xs flex items-center space-x-1.5 font-medium whitespace-nowrap"
               title="View Public Site"
             >
               <ExternalLink className="w-3.5 h-3.5" />
@@ -130,11 +130,11 @@ export default function AdminHeader() {
 
             <button
               onClick={handleLogout}
-              className="p-2 rounded-asymmetric bg-[#059669] hover:bg-[#047857] text-white transition-colors cursor-pointer text-xs flex items-center space-x-1.5 font-bold"
+              className="p-2 rounded-asymmetric bg-[#059669] hover:bg-[#047857] text-white transition-colors cursor-pointer text-xs flex items-center space-x-1.5 font-bold whitespace-nowrap"
               title="Sign Out"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Sign Out</span>
+              <span className="hidden xl:inline">Sign Out</span>
             </button>
           </div>
         </div>

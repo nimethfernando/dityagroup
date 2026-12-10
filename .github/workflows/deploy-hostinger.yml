@@ -95,7 +95,9 @@ jobs:
         run: npm run build:hostinger
 
       - name: Deploy via FTPS / FTP (Hostinger FTP Account)
+        id: ftp_primary
         if: steps.config.outputs.protocol != 'sftp'
+        continue-on-error: true
         uses: SamKirkland/FTP-Deploy-Action@v4.3.5
         with:
           server: ${{ secrets.FTP_SERVER }}
@@ -114,6 +116,48 @@ jobs:
             cgi-bin/**
             .ftpquota
 
+      - name: Wait before retrying FTPS / FTP deploy
+        if: steps.config.outputs.protocol != 'sftp' && steps.ftp_primary.outcome == 'failure'
+        run: sleep 12
+
+      - name: Retry FTPS / FTP deploy (Attempt 2)
+        id: ftp_retry
+        if: steps.config.outputs.protocol != 'sftp' && steps.ftp_primary.outcome == 'failure'
+        continue-on-error: true
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          port: ${{ steps.config.outputs.port }}
+          protocol: ${{ steps.config.outputs.protocol }}
+          security: loose
+          local-dir: ./out/
+          server-dir: ${{ steps.config.outputs.remote_dir }}
+          dangerous-clean-slate: false
+          exclude: |
+            **/.git*
+            **/.git*/**
+            .well-known/**
+            cgi-bin/**
+            .ftpquota
+
+      - name: Fallback FTPS / FTP mirror via lftp (if control socket timed out)
+        if: steps.config.outputs.protocol != 'sftp' && steps.ftp_primary.outcome == 'failure' && steps.ftp_retry.outcome == 'failure'
+        env:
+          FTP_HOST: ${{ secrets.FTP_SERVER }}
+          FTP_USER: ${{ secrets.FTP_USERNAME }}
+          FTP_PASS: ${{ secrets.FTP_PASSWORD }}
+          FTP_PORT: ${{ steps.config.outputs.port }}
+          FTP_DIR: ${{ steps.config.outputs.remote_dir }}
+          FTP_PROTO: ${{ steps.config.outputs.protocol }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lftp
+          SSL_ALLOW="true"
+          if [ "$FTP_PROTO" = "ftp" ]; then SSL_ALLOW="false"; fi
+          lftp -u "$FTP_USER","$FTP_PASS" -p "$FTP_PORT" "$FTP_HOST" -e "set net:max-retries 5; set net:reconnect-interval-base 5; set net:timeout 45; set ftp:passive-mode true; set ssl:verify-certificate no; set ftp:ssl-allow $SSL_ALLOW; mirror --reverse --delete --verbose --parallel=3 --exclude-glob .well-known/** --exclude-glob cgi-bin/** --exclude-glob .ftpquota --exclude-glob .git* ./out '$FTP_DIR'; bye"
+
       - name: Deploy via SFTP (Hostinger SFTP Port 65002)
         if: steps.config.outputs.protocol == 'sftp'
         env:
@@ -125,15 +169,4 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq lftp
-          lftp -u "$SFTP_USER","$SFTP_PASS" -p "$SFTP_PORT" "sftp://$SFTP_HOST" <<'EOF'
-          set sftp:auto-confirm yes
-          set net:max-retries 3
-          set net:timeout 25
-          mirror --reverse --delete --verbose --parallel=4 \
-            --exclude-glob .well-known/** \
-            --exclude-glob cgi-bin/** \
-            --exclude-glob .ftpquota \
-            --exclude-glob .git* \
-            ./out "$SFTP_DIR"
-          bye
-          EOF
+          lftp -u "$SFTP_USER","$SFTP_PASS" -p "$SFTP_PORT" "sftp://$SFTP_HOST" -e "set sftp:auto-confirm yes; set net:max-retries 3; set net:timeout 25; mirror --reverse --delete --verbose --parallel=4 --exclude-glob .well-known/** --exclude-glob cgi-bin/** --exclude-glob .ftpquota --exclude-glob .git* ./out '$SFTP_DIR'; bye"
