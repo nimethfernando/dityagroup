@@ -31,6 +31,7 @@ import {
   Wand2,
   PanelLeftOpen,
   Check,
+  Upload,
 } from 'lucide-react';
 import type {
   ChatMessage,
@@ -87,6 +88,50 @@ const STARTER_PROMPTS: Array<{
   },
 ];
 
+async function renderOptimizedDataUrl(sourceUrl: string): Promise<string> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new window.Image();
+    el.onload = () => resolve(el);
+    el.onerror = reject;
+    el.src = sourceUrl;
+  });
+
+  const maxDim = 1280;
+  let width = img.naturalWidth || 1280;
+  let height = img.naturalHeight || 720;
+  if (width > maxDim || height > maxDim) {
+    const ratio = Math.min(maxDim / width, maxDim / height);
+    width = Math.round(width * ratio);
+    height = Math.round(height * ratio);
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas context unavailable');
+
+  ctx.fillStyle = '#041614';
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(img, 0, 0, width, height);
+  return canvas.toDataURL('image/jpeg', 0.86);
+}
+
+async function compressUploadedImage(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid image file (PNG, JPG, WebP, or GIF).');
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('Image file is too large (max 10 MB).');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    return await renderOptimizedDataUrl(objectUrl);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 /**
  * Convert an authenticated `/api/admin/ai/image/...` URL into an optimized
  * self-contained JPEG data URL (max 1280px wide) so published blogs render
@@ -111,32 +156,7 @@ async function preparePublishableImage(imageUrl?: string): Promise<string> {
     const objectUrl = URL.createObjectURL(blob);
 
     try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new window.Image();
-        el.onload = () => resolve(el);
-        el.onerror = reject;
-        el.src = objectUrl;
-      });
-
-      const maxDim = 1280;
-      let width = img.naturalWidth || 1280;
-      let height = img.naturalHeight || 720;
-      if (width > maxDim || height > maxDim) {
-        const ratio = Math.min(maxDim / width, maxDim / height);
-        width = Math.round(width * ratio);
-        height = Math.round(height * ratio);
-      }
-
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return '/images/hero-banner-clean.jpg';
-
-      ctx.fillStyle = '#041614';
-      ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(img, 0, 0, width, height);
-      return canvas.toDataURL('image/jpeg', 0.86);
+      return await renderOptimizedDataUrl(objectUrl);
     } finally {
       URL.revokeObjectURL(objectUrl);
     }
@@ -182,6 +202,7 @@ export default function AdminAIStudioPage() {
   const [mode, setMode] = useState<StudioMode>('blog');
   const [prompt, setPrompt] = useState('');
   const [autoGenerateCover, setAutoGenerateCover] = useState(true);
+  const [pendingCoverDataUrl, setPendingCoverDataUrl] = useState<string | null>(null);
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('16:9');
   const [imageStyle, setImageStyle] = useState(IMAGE_STYLES[0].id);
   const [sending, setSending] = useState(false);
@@ -189,7 +210,13 @@ export default function AdminAIStudioPage() {
 
   // Per-message action states
   const [generatingCoverForMsgId, setGeneratingCoverForMsgId] = useState<string | null>(null);
+  const [uploadingCoverForMsgId, setUploadingCoverForMsgId] = useState<string | null>(null);
   const [publishingMsgId, setPublishingMsgId] = useState<string | null>(null);
+  const [uploadTargetMsg, setUploadTargetMsg] = useState<{
+    sessionId: string;
+    messageId: string;
+    draft: GeneratedBlogDraft;
+  } | null>(null);
   const [expandedDraftIds, setExpandedDraftIds] = useState<Record<string, boolean>>({});
   const [editingTarget, setEditingTarget] = useState<{
     messageId: string;
@@ -208,6 +235,8 @@ export default function AdminAIStudioPage() {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pendingCoverInputRef = useRef<HTMLInputElement>(null);
+  const draftCoverInputRef = useRef<HTMLInputElement>(null);
 
   const showToast = useCallback((type: 'success' | 'error', text: string) => {
     setToast({ type, text });
@@ -357,8 +386,19 @@ export default function AdminAIStudioPage() {
       });
       const json = await res.json();
       if (res.ok && json.success && json.data) {
-        setActiveSession(json.data.session);
+        const updatedSession: ChatSession = json.data.session;
+        setActiveSession(updatedSession);
         if (json.data.summary) upsertSessionSummary(json.data.summary);
+
+        // If already published live, sync the new cover image to the live Blog post immediately
+        if (blogDraft.publishedBlogId) {
+          const updatedMsg = updatedSession.messages?.find((m) => m.id === messageId);
+          if (updatedMsg?.blogDraft?.imageUrl) {
+            const publishable = await preparePublishableImage(updatedMsg.blogDraft.imageUrl);
+            await syncLivePublishedBlog({ ...updatedMsg.blogDraft, imageUrl: publishable });
+          }
+        }
+
         showToast('success', 'AI cover image generated and attached to your blog draft!');
       } else {
         if (json.needsSetup) {
@@ -438,19 +478,25 @@ export default function AdminAIStudioPage() {
             );
           }
 
-          // If in Blog mode with Auto Cover Image checked, automatically generate a matching cover image!
-          if (
-            mode === 'blog' &&
-            autoGenerateCover &&
-            assistantMsg?.blogDraft &&
-            !assistantMsg.blogDraft.imageUrl
-          ) {
-            setSendingStage('Blog ready! Generating matching AI cover image...');
-            await handleGenerateCoverForBlog(
-              updatedSession.id,
-              assistantMsg.id,
-              assistantMsg.blogDraft
-            );
+          if (mode === 'blog' && assistantMsg?.blogDraft) {
+            if (pendingCoverDataUrl) {
+              setSendingStage('Blog ready! Attaching your uploaded cover image...');
+              await persistDraftPatch(
+                updatedSession.id,
+                assistantMsg.id,
+                { ...assistantMsg.blogDraft, imageUrl: pendingCoverDataUrl },
+                false
+              );
+              setPendingCoverDataUrl(null);
+              showToast('success', 'Blog generated with your uploaded cover image!');
+            } else if (autoGenerateCover && !assistantMsg.blogDraft.imageUrl) {
+              setSendingStage('Blog ready! Generating matching AI cover image...');
+              await handleGenerateCoverForBlog(
+                updatedSession.id,
+                assistantMsg.id,
+                assistantMsg.blogDraft
+              );
+            }
           }
         } else {
           if (json.needsSetup) {
@@ -470,27 +516,132 @@ export default function AdminAIStudioPage() {
     }
   };
 
+  const syncLivePublishedBlog = async (draft: GeneratedBlogDraft): Promise<boolean> => {
+    if (!draft.publishedBlogId) return false;
+    const publishableImage = await preparePublishableImage(draft.imageUrl);
+    const res = await fetch('/api/admin/blogs', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: draft.publishedBlogId,
+        title: draft.title,
+        slug: draft.publishedSlug || draft.slug,
+        excerpt: draft.excerpt,
+        content: draft.content,
+        category: draft.category,
+        readTime: draft.readTime,
+        authorName: draft.authorName,
+        image: publishableImage,
+      }),
+    });
+    return res.ok;
+  };
+
+  const persistDraftPatch = async (
+    sessionId: string,
+    messageId: string,
+    updatedDraft: GeneratedBlogDraft,
+    syncLive: boolean
+  ): Promise<{ ok: boolean; syncedLive: boolean; message?: string }> => {
+    const patchRes = await fetch(`/api/admin/ai/chats/${sessionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messageId,
+        blogDraftPatch: updatedDraft,
+      }),
+    });
+    const patchJson = await patchRes.json().catch(() => null);
+    if (!patchRes.ok || !patchJson?.success || !patchJson?.data?.session) {
+      return {
+        ok: false,
+        syncedLive: false,
+        message: patchJson?.message || 'Failed to save draft changes.',
+      };
+    }
+
+    setActiveSession(patchJson.data.session);
+    if (patchJson.data.summary) upsertSessionSummary(patchJson.data.summary);
+
+    let syncedLive = false;
+    if (syncLive && updatedDraft.publishedBlogId) {
+      syncedLive = await syncLivePublishedBlog(updatedDraft);
+    }
+    return { ok: true, syncedLive };
+  };
+
+  const handlePendingCoverSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (pendingCoverInputRef.current) pendingCoverInputRef.current.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressUploadedImage(file);
+      setPendingCoverDataUrl(dataUrl);
+      setAutoGenerateCover(false);
+      showToast('success', `Custom cover "${file.name}" ready for your next blog!`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Failed to process image file.');
+    }
+  };
+
+  const triggerUploadCoverForDraft = (
+    sessionId: string,
+    messageId: string,
+    draft: GeneratedBlogDraft
+  ) => {
+    setUploadTargetMsg({ sessionId, messageId, draft });
+    draftCoverInputRef.current?.click();
+  };
+
+  const handleDraftCoverFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (draftCoverInputRef.current) draftCoverInputRef.current.value = '';
+    const target = uploadTargetMsg;
+    setUploadTargetMsg(null);
+    if (!file || !target) return;
+
+    setUploadingCoverForMsgId(target.messageId);
+    try {
+      const optimizedDataUrl = await compressUploadedImage(file);
+      const updatedDraft: GeneratedBlogDraft = {
+        ...target.draft,
+        imageUrl: optimizedDataUrl,
+      };
+      const result = await persistDraftPatch(target.sessionId, target.messageId, updatedDraft, true);
+      if (!result.ok) {
+        showToast('error', result.message || 'Failed to save uploaded cover image.');
+        return;
+      }
+
+      showToast(
+        'success',
+        result.syncedLive
+          ? `Uploaded cover image and updated live article /blog/${updatedDraft.publishedSlug || updatedDraft.slug}!`
+          : 'Custom cover image uploaded and attached to your draft!'
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Failed to upload cover image.');
+    } finally {
+      setUploadingCoverForMsgId(null);
+    }
+  };
+
   const handleSaveDraftUpdate = async (
     messageId: string,
     updatedDraft: GeneratedBlogDraft
   ) => {
     if (!activeSession) return;
     try {
-      const res = await fetch(`/api/admin/ai/chats/${activeSession.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messageId,
-          blogDraftPatch: updatedDraft,
-        }),
-      });
-      const json = await res.json();
-      if (res.ok && json.success && json.data) {
-        setActiveSession(json.data.session);
-        if (json.data.summary) upsertSessionSummary(json.data.summary);
-        showToast('success', 'Blog draft updated in chat history.');
+      const result = await persistDraftPatch(activeSession.id, messageId, updatedDraft, true);
+      if (result.ok) {
+        showToast(
+          'success',
+          result.syncedLive
+            ? 'Draft saved and synced to live Blog page.'
+            : 'Blog draft updated in chat history.'
+        );
       } else {
-        showToast('error', json.message || 'Failed to update draft.');
+        showToast('error', result.message || 'Failed to update draft.');
       }
     } catch {
       showToast('error', 'Network error saving draft changes.');
@@ -526,6 +677,45 @@ export default function AdminAIStudioPage() {
     try {
       // Compress & convert authenticated AI image into a crisp public-ready JPEG data URL
       const publishableImage = await preparePublishableImage(draft.imageUrl);
+
+      if (draft.publishedBlogId) {
+        const res = await fetch('/api/admin/blogs', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: draft.publishedBlogId,
+            title: draft.title,
+            slug: draft.slug,
+            excerpt: draft.excerpt,
+            content: draft.content,
+            category: draft.category,
+            readTime: draft.readTime,
+            authorName: draft.authorName,
+            image: publishableImage,
+          }),
+        });
+        const json = await res.json();
+        if (res.ok && json.success && json.data) {
+          const updatedSlug = json.data.slug || draft.slug;
+          if (activeSession) {
+            await persistDraftPatch(
+              activeSession.id,
+              messageId,
+              {
+                ...draft,
+                slug: updatedSlug,
+                publishedSlug: updatedSlug,
+                imageUrl: publishableImage,
+              },
+              false
+            );
+          }
+          showToast('success', `Updated live article /blog/${updatedSlug}!`);
+        } else {
+          showToast('error', json.message || 'Failed to update live article.');
+        }
+        return;
+      }
 
       let slugToTry = draft.slug || `ditya-blog-${Date.now()}`;
 
@@ -985,34 +1175,63 @@ export default function AdminAIStudioPage() {
                                     <div className="text-center p-6 space-y-2.5">
                                       <ImageIcon className="w-9 h-9 text-emerald-400/60 mx-auto" />
                                       <p className="text-xs font-semibold text-gray-300">
-                                        No AI cover image generated yet
+                                        No cover image attached yet
                                       </p>
-                                      <button
-                                        type="button"
-                                        disabled={generatingCoverForMsgId === msg.id}
-                                        onClick={() =>
-                                          activeSession &&
-                                          msg.blogDraft &&
-                                          handleGenerateCoverForBlog(
-                                            activeSession.id,
-                                            msg.id,
-                                            msg.blogDraft
-                                          )
-                                        }
-                                        className="px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold inline-flex items-center space-x-1.5 shadow-md cursor-pointer disabled:opacity-50"
-                                      >
-                                        {generatingCoverForMsgId === msg.id ? (
-                                          <>
-                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                            <span>Generating Cover Image...</span>
-                                          </>
-                                        ) : (
-                                          <>
-                                            <Sparkles className="w-3.5 h-3.5" />
-                                            <span>Generate Matching AI Cover Image</span>
-                                          </>
-                                        )}
-                                      </button>
+                                      <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                                        <button
+                                          type="button"
+                                          disabled={generatingCoverForMsgId === msg.id || uploadingCoverForMsgId === msg.id}
+                                          onClick={() =>
+                                            activeSession &&
+                                            msg.blogDraft &&
+                                            handleGenerateCoverForBlog(
+                                              activeSession.id,
+                                              msg.id,
+                                              msg.blogDraft
+                                            )
+                                          }
+                                          className="px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold inline-flex items-center space-x-1.5 shadow-md cursor-pointer disabled:opacity-50"
+                                        >
+                                          {generatingCoverForMsgId === msg.id ? (
+                                            <>
+                                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                              <span>Generating Cover Image...</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Sparkles className="w-3.5 h-3.5" />
+                                              <span>Generate Matching AI Cover Image</span>
+                                            </>
+                                          )}
+                                        </button>
+
+                                        <button
+                                          type="button"
+                                          disabled={uploadingCoverForMsgId === msg.id || generatingCoverForMsgId === msg.id}
+                                          onClick={() =>
+                                            activeSession &&
+                                            msg.blogDraft &&
+                                            triggerUploadCoverForDraft(
+                                              activeSession.id,
+                                              msg.id,
+                                              msg.blogDraft
+                                            )
+                                          }
+                                          className="px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-bold inline-flex items-center space-x-1.5 shadow-md cursor-pointer disabled:opacity-50"
+                                        >
+                                          {uploadingCoverForMsgId === msg.id ? (
+                                            <>
+                                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                              <span>Uploading Image...</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Upload className="w-3.5 h-3.5" />
+                                              <span>Upload Custom Image</span>
+                                            </>
+                                          )}
+                                        </button>
+                                      </div>
                                     </div>
                                   )}
 
@@ -1093,7 +1312,7 @@ export default function AdminAIStudioPage() {
                                     <div className="flex flex-wrap items-center gap-2">
                                       <button
                                         type="button"
-                                        disabled={generatingCoverForMsgId === msg.id}
+                                        disabled={generatingCoverForMsgId === msg.id || uploadingCoverForMsgId === msg.id}
                                         onClick={() =>
                                           activeSession &&
                                           msg.blogDraft &&
@@ -1112,8 +1331,34 @@ export default function AdminAIStudioPage() {
                                         )}
                                         <span>
                                           {msg.blogDraft.imageUrl
-                                            ? 'Regenerate Cover'
-                                            : 'Generate Cover Image'}
+                                            ? 'Regenerate AI Cover'
+                                            : 'Generate AI Cover'}
+                                        </span>
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        disabled={uploadingCoverForMsgId === msg.id || generatingCoverForMsgId === msg.id}
+                                        onClick={() =>
+                                          activeSession &&
+                                          msg.blogDraft &&
+                                          triggerUploadCoverForDraft(
+                                            activeSession.id,
+                                            msg.id,
+                                            msg.blogDraft
+                                          )
+                                        }
+                                        className="px-3 py-2 rounded-xl border border-gray-200 dark:border-white/15 bg-gray-50 dark:bg-[#030F0E] hover:border-[#059669] text-xs font-bold text-gray-700 dark:text-gray-200 inline-flex items-center space-x-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                                      >
+                                        {uploadingCoverForMsgId === msg.id ? (
+                                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#059669]" />
+                                        ) : (
+                                          <Upload className="w-3.5 h-3.5 text-[#059669]" />
+                                        )}
+                                        <span>
+                                          {msg.blogDraft.imageUrl
+                                            ? 'Upload New Image'
+                                            : 'Upload Image'}
                                         </span>
                                       </button>
 
@@ -1327,15 +1572,51 @@ export default function AdminAIStudioPage() {
 
                 {/* Mode-Specific Options */}
                 {mode === 'blog' && (
-                  <label className="inline-flex items-center space-x-2 text-xs font-semibold text-gray-600 dark:text-gray-300 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={autoGenerateCover}
-                      onChange={(e) => setAutoGenerateCover(e.target.checked)}
-                      className="rounded border-gray-300 text-[#059669] focus:ring-[#059669] cursor-pointer"
-                    />
-                    <span>Auto-generate AI cover image</span>
-                  </label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center space-x-2 text-xs font-semibold text-gray-600 dark:text-gray-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={autoGenerateCover}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setAutoGenerateCover(checked);
+                          if (checked) setPendingCoverDataUrl(null);
+                        }}
+                        className="rounded border-gray-300 text-[#059669] focus:ring-[#059669] cursor-pointer"
+                      />
+                      <span>Auto-generate AI cover image</span>
+                    </label>
+
+                    {pendingCoverDataUrl ? (
+                      <div className="inline-flex items-center space-x-2 pl-1.5 pr-2 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-300/60 dark:border-emerald-500/40 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={pendingCoverDataUrl}
+                          alt="Uploaded cover"
+                          className="w-6 h-6 rounded object-cover"
+                        />
+                        <span>Custom Cover Ready</span>
+                        <button
+                          type="button"
+                          onClick={() => setPendingCoverDataUrl(null)}
+                          className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+                          title="Remove uploaded cover"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => pendingCoverInputRef.current?.click()}
+                        className="px-2.5 py-1 rounded-xl border border-gray-200 dark:border-white/15 bg-gray-100 dark:bg-[#030F0E] hover:border-[#059669] text-xs font-bold text-gray-700 dark:text-gray-200 inline-flex items-center space-x-1.5 transition-colors cursor-pointer"
+                        title="Upload your own cover image instead of generating one with AI"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-[#059669]" />
+                        <span>Upload Cover Image</span>
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 {mode === 'image' && (
@@ -1423,6 +1704,22 @@ export default function AdminAIStudioPage() {
           </div>
         </main>
       </div>
+
+      {/* Hidden File Inputs for Custom Cover Uploads */}
+      <input
+        ref={pendingCoverInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handlePendingCoverSelect}
+        className="hidden"
+      />
+      <input
+        ref={draftCoverInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleDraftCoverFileChange}
+        className="hidden"
+      />
 
       {/* Blog Draft Edit Modal */}
       <AIBlogEditModal

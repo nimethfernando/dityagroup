@@ -296,7 +296,15 @@ export default function AIBlogEditModal({
               ) : (
                 <Send className="w-3.5 h-3.5" />
               )}
-              <span>{publishing ? 'Publishing...' : 'Publish Live to Blog'}</span>
+              <span>
+                {publishing
+                  ? draft.publishedSlug
+                    ? 'Updating...'
+                    : 'Publishing...'
+                  : draft.publishedSlug
+                  ? 'Update Live Blog'
+                  : 'Publish Live to Blog'}
+              </span>
             </button>
           </div>
         </form>
