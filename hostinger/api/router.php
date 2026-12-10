@@ -995,6 +995,16 @@ if ($route === 'admin/ai/chat' && $method === 'POST') {
         json_response(['success' => false, 'message' => $e->getMessage()], 500);
     }
 
+    // Auto-heal saved default text model when a fallback model succeeded
+    if ($requestedModel === '' && !empty($result['usedModel']) && ($result['usedModel'] !== ($cfg['textModel'] ?? '') || !empty($result['refreshedTextModels']))) {
+        $cfg['textModel'] = $result['usedModel'];
+        if (!empty($result['refreshedTextModels'])) {
+            $cfg['availableTextModels'] = $result['refreshedTextModels'];
+        }
+        $cfg['updatedAt'] = gmdate('c');
+        upsert_page_content_row(AI_CONFIG_SLUG, 'Admin AI Studio Configuration', json_encode($cfg, JSON_UNESCAPED_SLASHES));
+    }
+
     $assistantMessage = [
         'id' => 'msg_' . (int)(microtime(true) * 1000) . '_a_' . bin2hex(random_bytes(3)),
         'role' => 'assistant',
@@ -1055,6 +1065,15 @@ if ($route === 'admin/ai/generate-image' && $method === 'POST') {
         $imgRes = ai_generate_image_asset($cfg, $apiKey, $prompt, $aspectRatio, $style, $requestedModel);
     } catch (Throwable $e) {
         json_response(['success' => false, 'message' => $e->getMessage()], 500);
+    }
+
+    if ($requestedModel === '' && !empty($imgRes['usedModel']) && ($imgRes['usedModel'] !== ($cfg['imageModel'] ?? '') || !empty($imgRes['refreshedImageModels']))) {
+        $cfg['imageModel'] = $imgRes['usedModel'];
+        if (!empty($imgRes['refreshedImageModels'])) {
+            $cfg['availableImageModels'] = $imgRes['refreshedImageModels'];
+        }
+        $cfg['updatedAt'] = gmdate('c');
+        upsert_page_content_row(AI_CONFIG_SLUG, 'Admin AI Studio Configuration', json_encode($cfg, JSON_UNESCAPED_SLASHES));
     }
 
     $imgId = 'img_' . (int)(microtime(true) * 1000) . '_' . bin2hex(random_bytes(6));

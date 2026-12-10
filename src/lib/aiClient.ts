@@ -61,20 +61,21 @@ const DITYA_BLOG_CATEGORIES = [
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 const GEMINI_TEXT_FALLBACKS = [
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-3.5-pro',
+  'gemini-3-flash-preview',
   'gemini-2.5-flash',
   'gemini-2.5-pro',
-  'gemini-2.0-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash-lite',
 ];
 
 const GEMINI_IMAGE_FALLBACKS = [
-  'gemini-2.5-flash-image',
   'gemini-3.1-flash-image',
+  'gemini-2.5-flash-image',
   'gemini-nano-banana-2.1',
   'gemini-3-pro-image',
   'gemini-2.5-flash-image-preview',
-  'gemini-2.0-flash-exp-image-generation',
   'imagen-4.0-generate-001',
   'imagen-3.0-generate-002',
 ];
@@ -138,30 +139,34 @@ function scoreGeminiTextModel(modelId: string): number {
   if (m.includes('image') || m.includes('imagen') || m.includes('nano-banana')) return -100;
   if (m.includes('embedding') || m.includes('aqa') || m.includes('tts') || m.includes('audio')) return -200;
   if (m.includes('robotics') || m.includes('computer-use') || m.includes('veo')) return -200;
+  if (m.includes('gemini-2.0') || m.includes('gemini-1.')) return -50;
   let score = 0;
-  if (m.includes('gemini-2.5')) score += 55;
-  else if (m.includes('gemini-2.0')) score += 45;
-  else if (m.includes('gemini-3')) score += 42;
-  else if (m.includes('gemini-4')) score += 38;
-  else if (m.includes('gemini-1.5')) score += 20;
+  if (m.includes('gemini-3.5')) score += 62;
+  else if (m.includes('gemini-3')) score += 58;
+  else if (m.includes('gemini-4')) score += 54;
+  else if (m.includes('gemini-2.5')) score += 45;
 
   if (m.includes('flash') && !m.includes('lite')) score += 22;
   else if (m.includes('pro')) score += 16;
   else if (m.includes('lite')) score += 10;
 
-  // Demote experimental/high-demand preview codenames below stable GA models
   if (
-    m.includes('exp') ||
-    m.includes('preview') ||
     m.includes('hydrogen') ||
     m.includes('neon') ||
     m.includes('alpha') ||
     m.includes('beta')
   ) {
-    score -= 30;
+    score -= 35;
   }
+  if (m.includes('exp') || m.includes('preview')) score -= 15;
   if (m.includes('thinking')) score -= 10;
   return score;
+}
+
+function rankAndDedupeModels(models: string[], scorer: (id: string) => number): string[] {
+  return Array.from(new Set(models.map((m) => m.trim()).filter(Boolean))).sort(
+    (a, b) => scorer(b) - scorer(a)
+  );
 }
 
 function scoreGeminiImageModel(modelId: string): number {
@@ -528,10 +533,13 @@ export async function generateTextOrBlog(
   });
 
   if (provider === 'gemini') {
-    // Place proven GA fallbacks directly after the configured model so 503/429 overload retries succeed fast
+    const sortedPool = rankAndDedupeModels(
+      [...availableTextModels, ...GEMINI_TEXT_FALLBACKS],
+      scoreGeminiTextModel
+    );
     const modelsToTry = Array.from(
-      new Set([textModel, ...GEMINI_TEXT_FALLBACKS, ...availableTextModels].filter(Boolean))
-    ).slice(0, 6);
+      new Set([textModel, ...sortedPool].filter(Boolean))
+    ).slice(0, 12);
 
     const contents = [
       ...recentHistory.map((m) => ({
@@ -544,9 +552,11 @@ export async function generateTextOrBlog(
       },
     ];
 
-    let lastError = 'Gemini API request failed.';
+    const tried = new Set<string>();
+    const errors: string[] = [];
 
-    for (const model of modelsToTry) {
+    const attemptTextModel = async (model: string): Promise<GenerateTextResult | null> => {
+      tried.add(model);
       const body: Record<string, unknown> = {
         systemInstruction: {
           parts: [{ text: systemPrompt }],
@@ -574,20 +584,20 @@ export async function generateTextOrBlog(
           }
         );
       } catch (err) {
-        lastError = `Gemini (${model}): ${err instanceof Error ? err.message : 'Network error'}`;
-        continue;
+        errors.push(`Gemini (${model}): ${err instanceof Error ? err.message : 'Network error'}`);
+        return null;
       }
 
       const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
         const msg = String(data?.error?.message || `HTTP ${res.status}`);
-        lastError = `Gemini (${model}): ${msg}`;
+        const errLine = `Gemini (${model}): ${msg}`;
         if (res.status === 401 || (res.status === 403 && msg.toLowerCase().includes('api key'))) {
-          throw new Error(lastError);
+          throw new Error(errLine);
         }
-        // Retry next fallback model on 400, 404, 429 quota, or 5xx/503 high demand
-        continue;
+        errors.push(errLine);
+        return null;
       }
 
       const rawText: string =
@@ -597,8 +607,8 @@ export async function generateTextOrBlog(
           .trim() || '';
 
       if (!rawText) {
-        lastError = `Gemini (${model}) returned an empty response.`;
-        continue;
+        errors.push(`Gemini (${model}) returned an empty response.`);
+        return null;
       }
 
       if (mode === 'blog') {
@@ -616,7 +626,6 @@ export async function generateTextOrBlog(
 
           return { assistantText, blogDraft, usedModel: model };
         }
-        // Fallback if model returned plain prose instead of JSON
         const fallbackDraft = normalizeBlogDraft(
           {
             title: prompt.slice(0, 75),
@@ -634,9 +643,29 @@ export async function generateTextOrBlog(
       }
 
       return { assistantText: rawText, usedModel: model };
+    };
+
+    for (const model of modelsToTry) {
+      if (tried.has(model)) continue;
+      const out = await attemptTextModel(model);
+      if (out) return out;
     }
 
-    throw new Error(lastError);
+    // Live discovery fallback against Google AI Studio if cached list had no working models
+    try {
+      const discovered = await validateAndDiscoverModels('gemini', apiKey);
+      const freshModels = rankAndDedupeModels(discovered.textModels, scoreGeminiTextModel);
+      for (const freshModel of freshModels) {
+        if (tried.has(freshModel) || scoreGeminiTextModel(freshModel) <= 0) continue;
+        const out = await attemptTextModel(freshModel);
+        if (out) return out;
+        if (tried.size >= 18) break;
+      }
+    } catch (discErr) {
+      errors.push(discErr instanceof Error ? discErr.message : 'Live discovery failed');
+    }
+
+    throw new Error(errors[0] || 'Gemini API request failed.');
   }
 
   // OpenAI, OpenRouter, or Custom OpenAI-compatible API
@@ -755,9 +784,13 @@ export async function generateAIImage(
     : `${prompt.trim()}. High quality, crisp editorial photography/artwork, aspect ratio ${aspectRatio}.`;
 
   if (provider === 'gemini') {
+    const sortedImgPool = rankAndDedupeModels(
+      [...availableImageModels, ...GEMINI_IMAGE_FALLBACKS],
+      scoreGeminiImageModel
+    );
     const modelsToTry = Array.from(
-      new Set([imageModel, ...GEMINI_IMAGE_FALLBACKS, ...availableImageModels].filter(Boolean))
-    ).slice(0, 6);
+      new Set([imageModel, ...sortedImgPool].filter(Boolean))
+    ).slice(0, 10);
 
     let lastError = 'Gemini image generation failed. Ensure your API key has image generation access enabled.';
 

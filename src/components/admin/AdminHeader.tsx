@@ -105,7 +105,7 @@ export default function AdminHeader() {
               title="Sync Blogs & CMS Changes to Hostinger Live Site"
             >
               <Rocket className="w-3.5 h-3.5 text-[#10B981]" />
-              <span className="hidden xl:inline">Sync Hostinger</span>
+              <span className="hidden 2xl:inline">Sync Hostinger</span>
             </button>
 
             <button
@@ -114,7 +114,7 @@ export default function AdminHeader() {
               title="Change Password with OTP or Current Password"
             >
               <KeyRound className="w-3.5 h-3.5 text-[#059669]" />
-              <span className="hidden xl:inline">Change Password</span>
+              <span className="hidden 2xl:inline">Change Password</span>
             </button>
 
             <a
@@ -125,7 +125,7 @@ export default function AdminHeader() {
               title="View Public Site"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">View Site</span>
+              <span className="hidden 2xl:inline">View Site</span>
             </a>
 
             <button
