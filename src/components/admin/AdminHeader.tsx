@@ -58,11 +58,11 @@ export default function AdminHeader() {
 
   return (
     <>
-      <header className="bg-[#041614] text-white py-3.5 px-6 shadow-md border-b border-white/10 sticky top-0 z-30">
-        <div className="max-w-[1240px] mx-auto flex flex-wrap items-center justify-between gap-4">
+      <header className="bg-[#041614] text-white py-3 px-4 lg:px-6 shadow-md border-b border-white/10 sticky top-0 z-30">
+        <div className="max-w-[1440px] mx-auto flex flex-wrap lg:flex-nowrap items-center justify-between gap-3">
           {/* Brand & Badge */}
-          <div className="flex items-center space-x-4">
-            <div className="relative h-8 w-36">
+          <div className="flex items-center space-x-3 shrink-0">
+            <div className="relative h-8 w-32 sm:w-36">
               <Image
                 src="/images/logo-white.png"
                 alt="Ditya Group"
@@ -98,14 +98,14 @@ export default function AdminHeader() {
           </nav>
 
           {/* Action Buttons */}
-          <div className="flex items-center space-x-2.5">
+          <div className="flex items-center space-x-2 shrink-0">
             <button
               onClick={() => setIsSyncModalOpen(true)}
               className="p-2 rounded-asymmetric bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-200 transition-colors cursor-pointer text-xs flex items-center space-x-1.5 font-bold"
               title="Sync Blogs & CMS Changes to Hostinger Live Site"
             >
               <Rocket className="w-3.5 h-3.5 text-[#10B981]" />
-              <span className="hidden lg:inline">Sync Hostinger</span>
+              <span className="hidden xl:inline">Sync Hostinger</span>
             </button>
 
             <button
@@ -114,7 +114,7 @@ export default function AdminHeader() {
               title="Change Password with OTP or Current Password"
             >
               <KeyRound className="w-3.5 h-3.5 text-[#059669]" />
-              <span className="hidden md:inline">Change Password</span>
+              <span className="hidden xl:inline">Change Password</span>
             </button>
 
             <a
@@ -125,7 +125,7 @@ export default function AdminHeader() {
               title="View Public Site"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">View Site</span>
+              <span className="hidden xl:inline">View Site</span>
             </a>
 
             <button

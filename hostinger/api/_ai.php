@@ -17,12 +17,11 @@ const AI_IMAGE_PREFIX = 'admin_ai_img_';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 const GEMINI_TEXT_FALLBACKS = [
-    'gemini-3.8-flash',
-    'gemini-3.5-flash',
     'gemini-2.5-flash',
     'gemini-2.5-pro',
     'gemini-2.0-flash',
-    'gemini-1.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.0-flash-lite',
 ];
 
 const GEMINI_IMAGE_FALLBACKS = [
@@ -241,18 +240,28 @@ function score_gemini_text_model(string $id): int {
     if (str_contains($m, 'robotics') || str_contains($m, 'computer-use') || str_contains($m, 'veo')) return -200;
 
     $score = 0;
-    if (str_contains($m, 'gemini-4')) $score += 50;
-    elseif (str_contains($m, 'gemini-3')) $score += 45;
-    elseif (str_contains($m, 'gemini-2.5')) $score += 40;
-    elseif (str_contains($m, 'gemini-2.0')) $score += 30;
-    elseif (str_contains($m, 'gemini-1.5')) $score += 15;
+    if (str_contains($m, 'gemini-2.5')) $score += 55;
+    elseif (str_contains($m, 'gemini-2.0')) $score += 45;
+    elseif (str_contains($m, 'gemini-3')) $score += 42;
+    elseif (str_contains($m, 'gemini-4')) $score += 38;
+    elseif (str_contains($m, 'gemini-1.5')) $score += 20;
 
-    if (str_contains($m, 'flash') && !str_contains($m, 'lite')) $score += 20;
-    elseif (str_contains($m, 'neon') || str_contains($m, 'hydrogen')) $score += 18;
-    elseif (str_contains($m, 'pro')) $score += 14;
+    if (str_contains($m, 'flash') && !str_contains($m, 'lite')) $score += 22;
+    elseif (str_contains($m, 'pro')) $score += 16;
     elseif (str_contains($m, 'lite')) $score += 10;
 
-    if (str_contains($m, 'exp') || str_contains($m, 'preview') || str_contains($m, 'thinking')) $score -= 5;
+    // Demote experimental/high-demand preview codenames below stable GA models
+    if (
+        str_contains($m, 'exp') ||
+        str_contains($m, 'preview') ||
+        str_contains($m, 'hydrogen') ||
+        str_contains($m, 'neon') ||
+        str_contains($m, 'alpha') ||
+        str_contains($m, 'beta')
+    ) {
+        $score -= 30;
+    }
+    if (str_contains($m, 'thinking')) $score -= 10;
     return $score;
 }
 
@@ -508,7 +517,13 @@ function ai_generate_text_or_blog(array $cfg, string $apiKey, string $mode, stri
     }
 
     if ($provider === 'gemini') {
-        $models = array_slice(array_values(array_unique(array_filter(array_merge([$textModel], $availText, GEMINI_TEXT_FALLBACKS)))), 0, 5);
+        @set_time_limit(120);
+        // Place proven GA fallbacks directly after the configured model so 503/429 overload retries succeed fast
+        $models = array_slice(
+            array_values(array_unique(array_filter(array_merge([$textModel], GEMINI_TEXT_FALLBACKS, $availText)))),
+            0,
+            6
+        );
         $contents = [];
         foreach ($recentHistory as $h) {
             $contents[] = [
@@ -526,23 +541,32 @@ function ai_generate_text_or_blog(array $cfg, string $apiKey, string $mode, stri
             ];
             if ($mode === 'blog') $genCfg['responseMimeType'] = 'application/json';
 
-            $res = ai_http_json(
-                'POST',
-                GEMINI_API_BASE . '/models/' . rawurlencode($model) . ':generateContent',
-                ['x-goog-api-key: ' . $apiKey],
-                [
-                    'systemInstruction' => ['parts' => [['text' => $systemPrompt]]],
-                    'contents' => $contents,
-                    'generationConfig' => $genCfg,
-                ],
-                50
-            );
+            try {
+                $res = ai_http_json(
+                    'POST',
+                    GEMINI_API_BASE . '/models/' . rawurlencode($model) . ':generateContent',
+                    ['x-goog-api-key: ' . $apiKey],
+                    [
+                        'systemInstruction' => ['parts' => [['text' => $systemPrompt]]],
+                        'contents' => $contents,
+                        'generationConfig' => $genCfg,
+                    ],
+                    35
+                );
+            } catch (Throwable $netErr) {
+                $lastErr = "Gemini ({$model}): " . $netErr->getMessage();
+                continue;
+            }
 
             if ($res['status'] >= 400) {
                 $msg = $res['data']['error']['message'] ?? ("HTTP {$res['status']}");
                 $lastErr = "Gemini ({$model}): {$msg}";
-                if ($res['status'] === 404 || $res['status'] === 400) continue;
-                throw new RuntimeException($lastErr);
+                $msgLower = strtolower((string)$msg);
+                if ($res['status'] === 401 || ($res['status'] === 403 && str_contains($msgLower, 'api key'))) {
+                    throw new RuntimeException($lastErr);
+                }
+                // Try next stable fallback model on 400, 404, 429 quota, or 5xx/503 high demand
+                continue;
             }
 
             $parts = $res['data']['candidates'][0]['content']['parts'] ?? [];
@@ -652,22 +676,28 @@ function ai_generate_image_asset(array $cfg, string $apiKey, string $prompt, str
         : trim($prompt) . ". High quality, crisp editorial photography/artwork, aspect ratio {$aspectRatio}.";
 
     if ($provider === 'gemini') {
-        $models = array_slice(array_values(array_unique(array_filter(array_merge([$imageModel], $availImg, GEMINI_IMAGE_FALLBACKS)))), 0, 6);
+        @set_time_limit(120);
+        $models = array_slice(array_values(array_unique(array_filter(array_merge([$imageModel], GEMINI_IMAGE_FALLBACKS, $availImg)))), 0, 6);
         $lastErr = 'Gemini image generation failed. Ensure your API key has image generation enabled.';
 
         foreach ($models as $model) {
             $lower = strtolower($model);
             if (str_starts_with($lower, 'imagen')) {
-                $res = ai_http_json(
-                    'POST',
-                    GEMINI_API_BASE . '/models/' . rawurlencode($model) . ':predict',
-                    ['x-goog-api-key: ' . $apiKey],
-                    [
-                        'instances' => [['prompt' => $styledPrompt]],
-                        'parameters' => ['sampleCount' => 1, 'aspectRatio' => $aspectRatio],
-                    ],
-                    50
-                );
+                try {
+                    $res = ai_http_json(
+                        'POST',
+                        GEMINI_API_BASE . '/models/' . rawurlencode($model) . ':predict',
+                        ['x-goog-api-key: ' . $apiKey],
+                        [
+                            'instances' => [['prompt' => $styledPrompt]],
+                            'parameters' => ['sampleCount' => 1, 'aspectRatio' => $aspectRatio],
+                        ],
+                        40
+                    );
+                } catch (Throwable $netErr) {
+                    $lastErr = "Imagen ({$model}): " . $netErr->getMessage();
+                    continue;
+                }
                 if ($res['status'] >= 400) {
                     $lastErr = "Imagen ({$model}): " . ($res['data']['error']['message'] ?? "HTTP {$res['status']}");
                     continue;
@@ -691,19 +721,28 @@ function ai_generate_image_asset(array $cfg, string $apiKey, string $prompt, str
                     GEMINI_API_BASE . '/models/' . rawurlencode($model) . ':generateContent',
                     ['x-goog-api-key: ' . $apiKey],
                     ['contents' => [['parts' => [['text' => $styledPrompt]]]], 'generationConfig' => $genCfg],
-                    50
+                    40
                 );
             };
 
-            $res = $runGenerate(true);
-            if ($res['status'] === 400 && str_contains(strtolower((string)($res['data']['error']['message'] ?? '')), 'imageconfig')) {
-                $res = $runGenerate(false);
+            try {
+                $res = $runGenerate(true);
+                if ($res['status'] === 400 && str_contains(strtolower((string)($res['data']['error']['message'] ?? '')), 'imageconfig')) {
+                    $res = $runGenerate(false);
+                }
+            } catch (Throwable $netErr) {
+                $lastErr = "Gemini Image ({$model}): " . $netErr->getMessage();
+                continue;
             }
 
             if ($res['status'] >= 400) {
-                $lastErr = "Gemini Image ({$model}): " . ($res['data']['error']['message'] ?? "HTTP {$res['status']}");
-                if (in_array($res['status'], [400, 403, 404], true)) continue;
-                throw new RuntimeException($lastErr);
+                $msg = $res['data']['error']['message'] ?? ("HTTP {$res['status']}");
+                $lastErr = "Gemini Image ({$model}): {$msg}";
+                $msgLower = strtolower((string)$msg);
+                if ($res['status'] === 401 || ($res['status'] === 403 && str_contains($msgLower, 'api key'))) {
+                    throw new RuntimeException($lastErr);
+                }
+                continue;
             }
 
             $parts = $res['data']['candidates'][0]['content']['parts'] ?? [];

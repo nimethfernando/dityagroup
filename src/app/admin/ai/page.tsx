@@ -430,6 +430,13 @@ export default function AdminAIStudioPage() {
           const assistantMsg: ChatMessage = json.data.assistantMessage;
           setActiveSession(updatedSession);
           if (json.data.summary) upsertSessionSummary(json.data.summary);
+          if (json.data.usedModel) {
+            setConfig((prev) =>
+              prev && prev.textModel !== json.data.usedModel
+                ? { ...prev, textModel: json.data.usedModel }
+                : prev
+            );
+          }
 
           // If in Blog mode with Auto Cover Image checked, automatically generate a matching cover image!
           if (
