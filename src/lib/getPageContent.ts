@@ -95,6 +95,13 @@ export async function getPageContent<K extends keyof PageContentMap | string>(
       ? deepMerge(fallback as Record<string, unknown>, parsedData)
       : parsedData;
 
+    if (slugStr === 'footer') {
+      const cp = (result as Record<string, unknown>).copyright as { text?: string } | undefined;
+      if (cp && typeof cp.text === 'string' && /\b2026\b/.test(cp.text)) {
+        cp.text = cp.text.replace(/\b2026\b/g, '2027');
+      }
+    }
+
     memoryCache.set(slugStr, { data: result, expiry: Date.now() + CACHE_TTL_MS });
     return result;
   } catch (error) {

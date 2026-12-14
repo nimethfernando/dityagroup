@@ -135,7 +135,7 @@ function send_inquiry_notification_email(array $inq): bool {
     $msg = !empty($inq['message'])
         ? '<div style="margin-top: 15px; padding: 12px; background-color: #f9f9f9; border-left: 4px solid #059669;"><p style="margin: 0; font-style: italic;">"' . nl2br(htmlspecialchars((string)$inq['message'], ENT_QUOTES, 'UTF-8')) . '"</p></div>'
         : '';
-    $year = date('Y');
+    $year = max(2027, (int)date('Y'));
 
     $html = "
       <div style=\"font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;\">

@@ -40,7 +40,7 @@ export async function sendInquiryNotification(inquiry: {
           ${inquiry.message ? `<div style="margin-top: 15px; padding: 12px; background-color: #f9f9f9; border-left: 4px solid #059669;"><p style="margin: 0; font-style: italic;">"${inquiry.message}"</p></div>` : ''}
         </div>
         <div style="background-color: #f4f4f4; padding: 12px; text-align: center; font-size: 12px; color: #777;">
-          © ${new Date().getFullYear()} Ditya Group • Automated Notification System
+          © ${Math.max(2027, new Date().getFullYear())} Ditya Group • Automated Notification System
         </div>
       </div>
     `;

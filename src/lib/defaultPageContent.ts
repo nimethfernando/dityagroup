@@ -1068,7 +1068,7 @@ export const DEFAULT_PAGE_CONTENTS: PageContentMap = {
       buttonText: 'Subscribe',
     },
     copyright: {
-      text: '© 2026 Ditya Group. All rights reserved.',
+      text: '© 2027 Ditya Group. All rights reserved.',
       subText: 'One Group. Infinite Possibilities.',
     },
   },

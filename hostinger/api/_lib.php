@@ -210,7 +210,11 @@ function get_merged_page_content(string $slug) {
     if ($row && !empty($row['data'])) {
         $parsed = json_decode($row['data'], true);
         if (is_array($parsed)) {
-            return is_array($fallback) ? deep_merge_associative($fallback, $parsed) : $parsed;
+            $merged = is_array($fallback) ? deep_merge_associative($fallback, $parsed) : $parsed;
+            if ($slug === 'footer' && isset($merged['copyright']['text']) && is_string($merged['copyright']['text'])) {
+                $merged['copyright']['text'] = preg_replace('/\b2026\b/', '2027', $merged['copyright']['text']);
+            }
+            return $merged;
         }
     }
     return $fallback;

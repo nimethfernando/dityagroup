@@ -439,8 +439,11 @@ export default function Footer() {
         {/* ============================================================ */}
         <div className="pt-8 flex flex-col md:flex-row justify-between items-center text-xs text-gray-400 text-center gap-4">
           <p>
-            {content.copyright?.text ||
-              `A Unit of Ditya Enterprises & Ditya Wealth Management PVT LTD © Copyright Ditya Group ${new Date().getFullYear()}. All Rights Reserved.`}
+            {(content.copyright?.text ||
+              `A Unit of Ditya Enterprises & Ditya Wealth Management PVT LTD © Copyright Ditya Group ${Math.max(2027, new Date().getFullYear())}. All Rights Reserved.`).replace(
+              /\b2026\b/g,
+              '2027'
+            )}
           </p>
           <div className="flex items-center space-x-4">
             <span className="text-gray-300 font-medium">
