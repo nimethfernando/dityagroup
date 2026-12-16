@@ -49,7 +49,36 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const rawProvider = String(body.provider || 'gemini').toLowerCase() as AIProvider;
+    const existing = await getAIConfig();
+
+    if (body.testTarget === 'backup' && body.testOnly) {
+      const bProv = (String(body.backupProvider || 'openai').toLowerCase() as AIProvider);
+      const validBProv = VALID_PROVIDERS.includes(bProv) ? bProv : 'openai';
+      let bKey = typeof body.backupApiKey === 'string' ? body.backupApiKey.trim() : '';
+      if (!bKey && existing?.backupProvider === validBProv && existing?.encryptedBackupApiKey) {
+        bKey = decryptSecret(existing.encryptedBackupApiKey);
+      }
+      if (!bKey) {
+        return NextResponse.json({ success: false, message: 'Please enter a backup AI API key to verify.' }, { status: 400 });
+      }
+      const bDisc = await validateAndDiscoverModels(validBProv, bKey, typeof body.backupBaseUrl === 'string' ? body.backupBaseUrl : existing?.backupBaseUrl);
+      return NextResponse.json({ success: true, message: bDisc.message, data: bDisc });
+    }
+
+    if (body.clearBackup && existing) {
+      const cleaned = { ...existing };
+      delete cleaned.backupProvider;
+      delete cleaned.encryptedBackupApiKey;
+      delete cleaned.backupKeyHint;
+      delete cleaned.backupBaseUrl;
+      delete cleaned.backupTextModel;
+      delete cleaned.backupImageModel;
+      cleaned.updatedAt = new Date().toISOString();
+      await saveAIConfig(cleaned);
+      return NextResponse.json({ success: true, message: 'Backup AI provider removed.', data: await getPublicAIConfig() });
+    }
+
+    const rawProvider = String(body.provider || existing?.provider || 'gemini').toLowerCase() as AIProvider;
     const provider: AIProvider = VALID_PROVIDERS.includes(rawProvider)
       ? rawProvider
       : 'gemini';
@@ -62,7 +91,6 @@ export async function POST(req: NextRequest) {
       typeof body.imageModel === 'string' ? body.imageModel.trim() : '';
     const testOnly = Boolean(body.testOnly);
 
-    const existing = await getAIConfig();
     let effectiveApiKey = incomingKey;
 
     if (!effectiveApiKey) {
@@ -102,7 +130,7 @@ export async function POST(req: NextRequest) {
     const finalTextModel = requestedTextModel || discovery.recommendedTextModel;
     const finalImageModel = requestedImageModel || discovery.recommendedImageModel;
 
-    const record = {
+    const record: Record<string, unknown> = {
       provider,
       encryptedApiKey: encryptSecret(effectiveApiKey),
       keyHint: maskApiKey(effectiveApiKey),
@@ -115,7 +143,27 @@ export async function POST(req: NextRequest) {
       updatedBy: session.email || 'admin',
     };
 
-    await saveAIConfig(record);
+    const incomingBackupKey = typeof body.backupApiKey === 'string' ? body.backupApiKey.trim() : '';
+    const backupProvRaw = String(body.backupProvider || existing?.backupProvider || '').toLowerCase() as AIProvider;
+    if (incomingBackupKey && VALID_PROVIDERS.includes(backupProvRaw)) {
+      const bBase = typeof body.backupBaseUrl === 'string' ? body.backupBaseUrl.trim() : '';
+      const bDisc = await validateAndDiscoverModels(backupProvRaw, incomingBackupKey, bBase);
+      record.backupProvider = backupProvRaw;
+      record.encryptedBackupApiKey = encryptSecret(incomingBackupKey);
+      record.backupKeyHint = maskApiKey(incomingBackupKey);
+      record.backupBaseUrl = backupProvRaw === 'custom' ? bBase : backupProvRaw === 'openrouter' ? 'https://openrouter.ai/api/v1' : '';
+      record.backupTextModel = (typeof body.backupTextModel === 'string' ? body.backupTextModel.trim() : '') || bDisc.recommendedTextModel;
+      record.backupImageModel = (typeof body.backupImageModel === 'string' ? body.backupImageModel.trim() : '') || bDisc.recommendedImageModel;
+    } else if (existing?.encryptedBackupApiKey) {
+      record.backupProvider = VALID_PROVIDERS.includes(backupProvRaw) ? backupProvRaw : existing.backupProvider;
+      record.encryptedBackupApiKey = existing.encryptedBackupApiKey;
+      record.backupKeyHint = existing.backupKeyHint;
+      record.backupBaseUrl = typeof body.backupBaseUrl === 'string' ? body.backupBaseUrl.trim() : existing.backupBaseUrl;
+      record.backupTextModel = typeof body.backupTextModel === 'string' ? body.backupTextModel.trim() : existing.backupTextModel;
+      record.backupImageModel = typeof body.backupImageModel === 'string' ? body.backupImageModel.trim() : existing.backupImageModel;
+    }
+
+    await saveAIConfig(record as unknown as Parameters<typeof saveAIConfig>[0]);
     const publicConfig = await getPublicAIConfig();
 
     return NextResponse.json({

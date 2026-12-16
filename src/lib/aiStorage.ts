@@ -15,6 +15,12 @@ export interface AIConfigRecord {
   imageModel: string;
   availableTextModels: string[];
   availableImageModels: string[];
+  backupProvider?: AIProvider;
+  encryptedBackupApiKey?: string;
+  backupKeyHint?: string;
+  backupBaseUrl?: string;
+  backupTextModel?: string;
+  backupImageModel?: string;
   updatedAt: string;
   updatedBy?: string;
 }
@@ -28,6 +34,12 @@ export interface PublicAIConfig {
   imageModel: string;
   availableTextModels: string[];
   availableImageModels: string[];
+  backupConfigured?: boolean;
+  backupProvider?: AIProvider;
+  backupKeyHint?: string;
+  backupBaseUrl?: string;
+  backupTextModel?: string;
+  backupImageModel?: string;
   updatedAt: string | null;
 }
 
@@ -39,11 +51,40 @@ export interface GeneratedBlogDraft {
   authorName: string;
   excerpt: string;
   content: string;
+  takeaways?: string[];
   imagePrompt?: string;
   imageUrl?: string;
   publishedSlug?: string;
   publishedBlogId?: string;
   publishedAt?: string;
+}
+
+export type SchedulerInterval = '6h' | '12h' | '24h' | '48h' | 'daily_9am';
+
+export interface BlogSchedulerQueueItem {
+  id: string;
+  topic: string;
+  instructions?: string;
+  category?: string;
+  scheduledFor?: string;
+  status: 'PENDING' | 'PUBLISHED' | 'DRAFTED' | 'PAUSED' | 'FAILED';
+  publishMode: 'publish' | 'draft';
+  createdAt: string;
+  completedAt?: string;
+  publishedSlug?: string;
+  error?: string;
+}
+
+export interface BlogSchedulerConfig {
+  enabled: boolean;
+  interval: SchedulerInterval;
+  defaultCategory: string;
+  publishMode: 'publish' | 'draft';
+  autoTopicsPool: string[];
+  queue: BlogSchedulerQueueItem[];
+  lastRunAt?: string | null;
+  nextRunAt?: string | null;
+  updatedAt?: string;
 }
 
 export interface ChatMessage {
@@ -90,6 +131,7 @@ export const AI_CONFIG_SLUG = 'admin_ai_config';
 export const AI_CHAT_INDEX_SLUG = 'admin_ai_chat_index';
 export const AI_CHAT_PREFIX = 'admin_ai_chat_';
 export const AI_IMAGE_PREFIX = 'admin_ai_img_';
+export const BLOG_SCHEDULER_SLUG = 'admin_blog_scheduler';
 
 const CACHE_DIR = path.join(os.tmpdir(), 'ditya_ai_store');
 const memoryStore = new Map<string, { data: unknown; expiry: number }>();
@@ -309,9 +351,19 @@ export async function getPublicAIConfig(forceRefresh = false): Promise<PublicAIC
       imageModel: '',
       availableTextModels: [],
       availableImageModels: [],
+      backupConfigured: false,
+      backupProvider: 'openai',
+      backupKeyHint: '',
+      backupBaseUrl: '',
+      backupTextModel: '',
+      backupImageModel: '',
       updatedAt: null,
     };
   }
+
+  const backupDecrypted = config.encryptedBackupApiKey
+    ? decryptSecret(config.encryptedBackupApiKey)
+    : '';
 
   return {
     configured: true,
@@ -322,6 +374,12 @@ export async function getPublicAIConfig(forceRefresh = false): Promise<PublicAIC
     imageModel: config.imageModel,
     availableTextModels: config.availableTextModels || [],
     availableImageModels: config.availableImageModels || [],
+    backupConfigured: Boolean(backupDecrypted),
+    backupProvider: config.backupProvider || 'openai',
+    backupKeyHint: config.backupKeyHint || '',
+    backupBaseUrl: config.backupBaseUrl || '',
+    backupTextModel: config.backupTextModel || '',
+    backupImageModel: config.backupImageModel || '',
     updatedAt: config.updatedAt,
   };
 }
@@ -443,4 +501,56 @@ export async function getGeneratedImage(imageId: string): Promise<StoredAIImage 
   const cleanId = imageId.replace(/[^a-zA-Z0-9_-]/g, '');
   if (!cleanId) return null;
   return readRecord<StoredAIImage>(`${AI_IMAGE_PREFIX}${cleanId}`);
+}
+
+// =========================================================================
+// AUTO-POST BLOG SCHEDULER STORAGE
+// =========================================================================
+
+const DEFAULT_AUTO_TOPICS = [
+  'How Vedic Numerology Aligns Founder Decisions with High-Growth Cycles',
+  'Building High-Trust Global Partnerships Across Emerging Markets',
+  'Disciplined Capital Allocation Principles for Long-Term Wealth Creation',
+  'Vedic Mathematics Speed Techniques for Executive Quantitative Thinking',
+  'Designing Calm Focus & Decision Clarity in Volatile Financial Markets',
+  'Vastu & Spatial Alignment Strategies for Modern Leadership Offices',
+];
+
+export async function getBlogSchedulerConfig(forceRefresh = false): Promise<BlogSchedulerConfig> {
+  const stored = await readRecord<BlogSchedulerConfig>(BLOG_SCHEDULER_SLUG, forceRefresh);
+  if (stored && typeof stored === 'object') {
+    return {
+      enabled: Boolean(stored.enabled),
+      interval: stored.interval || '24h',
+      defaultCategory: stored.defaultCategory || 'Business & Wealth',
+      publishMode: stored.publishMode === 'draft' ? 'draft' : 'publish',
+      autoTopicsPool:
+        Array.isArray(stored.autoTopicsPool) && stored.autoTopicsPool.length > 0
+          ? stored.autoTopicsPool
+          : DEFAULT_AUTO_TOPICS,
+      queue: Array.isArray(stored.queue) ? stored.queue : [],
+      lastRunAt: stored.lastRunAt || null,
+      nextRunAt: stored.nextRunAt || null,
+      updatedAt: stored.updatedAt,
+    };
+  }
+  return {
+    enabled: false,
+    interval: '24h',
+    defaultCategory: 'Business & Wealth',
+    publishMode: 'publish',
+    autoTopicsPool: DEFAULT_AUTO_TOPICS,
+    queue: [],
+    lastRunAt: null,
+    nextRunAt: null,
+  };
+}
+
+export async function saveBlogSchedulerConfig(config: BlogSchedulerConfig): Promise<BlogSchedulerConfig> {
+  const updated: BlogSchedulerConfig = {
+    ...config,
+    updatedAt: new Date().toISOString(),
+  };
+  await writeRecord(BLOG_SCHEDULER_SLUG, 'Admin Blog Auto-Scheduler', updated);
+  return updated;
 }

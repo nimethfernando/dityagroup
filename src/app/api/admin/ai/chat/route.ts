@@ -10,7 +10,8 @@ import {
   getChatSession,
   saveChatSession,
 } from '@/lib/aiStorage';
-import { generateTextOrBlog } from '@/lib/aiClient';
+import { generateBlogWithSmartFallback, generateTextOrBlog } from '@/lib/aiClient';
+import { getRecentBlogTitles } from '@/lib/blogAiServer';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -86,17 +87,37 @@ export async function POST(req: NextRequest) {
       createdAt: now,
     };
 
-    const result = await generateTextOrBlog({
-      provider: config.provider,
-      apiKey,
-      baseUrl: config.baseUrl,
-      textModel: requestedModel,
-      availableTextModels: config.availableTextModels,
-      mode,
-      prompt,
-      history: chat.messages,
-      activeBlogDraft: latestBlogDraft,
-    });
+    const recentTitles = await getRecentBlogTitles(20);
+    let result: { assistantText: string; blogDraft?: GeneratedBlogDraft; usedModel: string };
+    if (mode === 'blog') {
+      const smart = await generateBlogWithSmartFallback({
+        config,
+        prompt,
+        history: chat.messages,
+        activeBlogDraft: latestBlogDraft,
+        recentTitles,
+      });
+      result = {
+        assistantText: smart.usedFallback
+          ? 'Generated using Ditya Editorial Fallback Engine because live AI models were temporarily unavailable. Feel free to customize and publish.'
+          : `I have crafted your article "${smart.draft.title}" (checked against recent articles to avoid duplication).`,
+        blogDraft: smart.draft,
+        usedModel: smart.usedModel,
+      };
+    } else {
+      result = await generateTextOrBlog({
+        provider: config.provider,
+        apiKey,
+        baseUrl: config.baseUrl,
+        textModel: requestedModel,
+        availableTextModels: config.availableTextModels,
+        mode,
+        prompt,
+        history: chat.messages,
+        activeBlogDraft: latestBlogDraft,
+        recentTitles,
+      });
+    }
 
     const assistantMessage: ChatMessage = {
       id: `msg_${Date.now()}_a_${crypto.randomBytes(3).toString('hex')}`,

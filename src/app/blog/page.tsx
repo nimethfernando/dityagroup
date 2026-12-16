@@ -45,6 +45,8 @@ export default async function BlogListingPage() {
     slug: b.slug,
     category: b.category,
     excerpt: b.excerpt,
+    takeaways: b.takeaways,
+    featured: b.featured,
     date: b.date,
     readTime: b.readTime,
     image: b.image,

@@ -14,9 +14,11 @@ import {
   HelpCircle,
   Tag,
   Sparkles,
+  Star,
 } from 'lucide-react';
 import { useConsultation } from '@/contexts/ConsultationContext';
 import SafeImage from '@/components/SafeImage';
+import BlogArticleBody from '@/components/blog/BlogArticleBody';
 
 export interface SinglePostData {
   title: string;
@@ -25,6 +27,8 @@ export interface SinglePostData {
   date: string;
   readTime: string;
   excerpt: string;
+  takeaways?: string[];
+  featured?: boolean;
   image?: string;
   content: string[];
 }
@@ -107,9 +111,17 @@ export default function BlogPostClient({
               <span>Back to All Articles</span>
             </Link>
 
-            <span className="inline-flex items-center text-[11px] font-extrabold uppercase tracking-wider text-white bg-[#059669] px-3.5 py-1.5 rounded-full shadow-md border border-emerald-400/20 shrink-0">
-              {post.category}
-            </span>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <span className="inline-flex items-center text-[11px] font-extrabold uppercase tracking-wider text-white bg-[#059669] px-3.5 py-1.5 rounded-full shadow-md border border-emerald-400/20">
+                {post.category}
+              </span>
+              {post.featured && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-wider text-[#041614] bg-amber-300 px-3 py-1.5 rounded-full shadow-md">
+                  <Star className="w-3.5 h-3.5 fill-[#041614]" />
+                  <span>Featured</span>
+                </span>
+              )}
+            </div>
           </div>
 
           <h1 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold !text-white leading-tight max-w-4xl tracking-tight drop-shadow-md">
@@ -152,21 +164,12 @@ export default function BlogPostClient({
               </div>
             )}
 
-            {/* Excerpt Callout */}
-            {post.excerpt && (
-              <p className="text-base sm:text-lg font-medium text-[#041614] dark:text-white bg-emerald-50/70 dark:bg-emerald-950/40 p-6 sm:p-7 rounded-2xl border-l-4 border-[#059669] shadow-sm leading-relaxed">
-                {post.excerpt}
-              </p>
-            )}
-
-            {/* Paragraphs */}
-            <div className="space-y-5 pt-2">
-              {post.content.map((paragraph, idx) => (
-                <p key={idx} className="leading-relaxed whitespace-pre-line text-gray-600 dark:text-gray-300">
-                  {paragraph}
-                </p>
-              ))}
-            </div>
+            {/* Excerpt Callout, SEO Key Takeaways & Structured Body */}
+            <BlogArticleBody
+              excerpt={post.excerpt}
+              takeaways={post.takeaways}
+              content={post.content}
+            />
 
             {/* Bottom Navigation & Share */}
             <div className="pt-10 mt-10 border-t border-gray-200 dark:border-white/10 flex flex-wrap justify-between items-center gap-4">

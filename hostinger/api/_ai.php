@@ -14,6 +14,7 @@ const AI_CONFIG_SLUG = 'admin_ai_config';
 const AI_CHAT_INDEX_SLUG = 'admin_ai_chat_index';
 const AI_CHAT_PREFIX = 'admin_ai_chat_';
 const AI_IMAGE_PREFIX = 'admin_ai_img_';
+const BLOG_SCHEDULER_SLUG = 'admin_blog_scheduler';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 const GEMINI_TEXT_FALLBACKS = [
@@ -116,6 +117,7 @@ function ai_get_config_record(): ?array {
 function ai_get_public_config(): array {
     $cfg = ai_get_config_record();
     $decrypted = (!empty($cfg['encryptedApiKey'])) ? decrypt_secret((string)$cfg['encryptedApiKey']) : '';
+    $backupDecrypted = (!empty($cfg['encryptedBackupApiKey'])) ? decrypt_secret((string)$cfg['encryptedBackupApiKey']) : '';
     if (!$cfg || $decrypted === '') {
         return [
             'configured' => false,
@@ -126,6 +128,12 @@ function ai_get_public_config(): array {
             'imageModel' => '',
             'availableTextModels' => [],
             'availableImageModels' => [],
+            'backupConfigured' => $backupDecrypted !== '',
+            'backupProvider' => $cfg['backupProvider'] ?? 'openai',
+            'backupKeyHint' => $backupDecrypted !== '' ? ($cfg['backupKeyHint'] ?? mask_api_key($backupDecrypted)) : '',
+            'backupBaseUrl' => $cfg['backupBaseUrl'] ?? '',
+            'backupTextModel' => $cfg['backupTextModel'] ?? '',
+            'backupImageModel' => $cfg['backupImageModel'] ?? '',
             'updatedAt' => null,
         ];
     }
@@ -139,6 +147,12 @@ function ai_get_public_config(): array {
         'imageModel' => $cfg['imageModel'] ?? '',
         'availableTextModels' => $cfg['availableTextModels'] ?? [],
         'availableImageModels' => $cfg['availableImageModels'] ?? [],
+        'backupConfigured' => $backupDecrypted !== '',
+        'backupProvider' => $cfg['backupProvider'] ?? 'openai',
+        'backupKeyHint' => $backupDecrypted !== '' ? ($cfg['backupKeyHint'] ?? mask_api_key($backupDecrypted)) : '',
+        'backupBaseUrl' => $cfg['backupBaseUrl'] ?? '',
+        'backupTextModel' => $cfg['backupTextModel'] ?? '',
+        'backupImageModel' => $cfg['backupImageModel'] ?? '',
         'updatedAt' => $cfg['updatedAt'] ?? null,
     ];
 }
@@ -426,9 +440,103 @@ function strip_md(string $text): string {
     $t = preg_replace('/^#{1,6}\s+/m', '', $text);
     $t = preg_replace('/\*\*(.*?)\*\*/s', '$1', $t);
     $t = preg_replace('/__(.*?)__/s', '$1', $t);
-    $t = preg_replace('/`{1,3}([^`]*)`{1,3}/s', '$1', $t);
-    $t = preg_replace('/bmcgenie@gmail\.com?/i', 'groupditya@gmail.com', $t);
+    $t = preg_replace('/(^|\s)\*([^*\n]+)\*(?=\s|[.,;:!?]|$)/', '$1$2', (string)$t);
+    $t = preg_replace('/(^|\s)_([^_\n]+)_(?=\s|[.,;:!?]|$)/', '$1$2', (string)$t);
+    $t = preg_replace('/`{1,3}([^`]*)`{1,3}/s', '$1', (string)$t);
+    $t = preg_replace('/^\s*[-*]\s+/m', '• ', (string)$t);
+    $t = preg_replace('/bmcgenie@gmail\.com?/i', 'groupditya@gmail.com', (string)$t);
     return trim((string)$t);
+}
+
+function extract_clean_blog_subject(string $rawInput): string {
+    $cleaned = preg_replace(
+        '/^(?:please\s+)?(?:write|create|generate|draft|make|recommend(?:\s+me)?|give(?:\s+me)?)\s+(?:a|an|some|the|good|great|detailed)?\s*(?:seo[- ]friendly\s+)?(?:blog(?:\s+post)?|article|guide|post)\s*(?:about|on|for|regarding)?\s*/i',
+        '',
+        trim($rawInput)
+    );
+    $cleaned = trim((string)preg_replace('/[.?!]+$/', '', trim((string)$cleaned)));
+    $base = $cleaned !== '' ? $cleaned : trim($rawInput);
+    if ($base === '') $base = 'Strategic Growth & Vedic Clarity';
+    return strtoupper(substr($base, 0, 1)) . substr($base, 1);
+}
+
+function build_themed_svg_cover_data_url(string $title, string $category = 'Ditya Group'): string {
+    $safeCat = htmlspecialchars(strtoupper(mb_substr(trim($category ?: 'Ditya Group Editorial'), 0, 34)), ENT_XML1 | ENT_QUOTES, 'UTF-8');
+    $words = preg_split('/\s+/', trim($title ?: 'Ditya Group Insights')) ?: ['Ditya', 'Group'];
+    $lines = [];
+    $current = '';
+    foreach ($words as $w) {
+        $cand = $current !== '' ? "{$current} {$w}" : $w;
+        if (mb_strlen($cand) > 30 && $current !== '') {
+            $lines[] = $current;
+            $current = $w;
+            if (count($lines) >= 2) break;
+        } else {
+            $current = $cand;
+        }
+    }
+    if ($current !== '' && count($lines) < 3) {
+        $lines[] = $current;
+    }
+    $tspans = '';
+    foreach ($lines as $idx => $line) {
+        $dy = $idx === 0 ? '0' : '64';
+        $safeLine = htmlspecialchars($line, ENT_XML1 | ENT_QUOTES, 'UTF-8');
+        $tspans .= "<tspan x=\"84\" dy=\"{$dy}\">{$safeLine}</tspan>";
+    }
+    $badgeW = max(180, mb_strlen($safeCat) * 12 + 44);
+    $svg = <<<SVG
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#020D0C"/>
+      <stop offset="55%" stop-color="#041E1A"/>
+      <stop offset="100%" stop-color="#0A2E28"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.82" cy="0.22" r="0.55">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#041614" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#D4AF37"/>
+      <stop offset="100%" stop-color="#FDE68A"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect width="1200" height="630" fill="url(#glow)"/>
+  <g stroke="#10B981" stroke-opacity="0.16" fill="none">
+    <circle cx="960" cy="240" r="220" stroke-width="1.5"/>
+    <circle cx="960" cy="240" r="165" stroke-width="1"/>
+    <circle cx="960" cy="240" r="105" stroke-width="1" stroke="#D4AF37" stroke-opacity="0.3"/>
+    <polygon points="960,80 1100,320 820,320" stroke-width="1" stroke="#D4AF37" stroke-opacity="0.22"/>
+    <polygon points="960,400 1100,160 820,160" stroke-width="1" stroke-opacity="0.18"/>
+  </g>
+  <rect x="84" y="96" width="{$badgeW}" height="38" rx="19" fill="#059669" fill-opacity="0.24" stroke="#10B981" stroke-opacity="0.5"/>
+  <text x="106" y="121" fill="#34D399" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="700" letter-spacing="2">{$safeCat}</text>
+  <text x="84" y="238" fill="#FFFFFF" font-family="Georgia, Times New Roman, serif" font-size="50" font-weight="700">{$tspans}</text>
+  <rect x="84" y="486" width="120" height="4" rx="2" fill="url(#gold)"/>
+  <text x="84" y="542" fill="#CBD5E1" font-family="Arial, Helvetica, sans-serif" font-size="22" font-weight="700" letter-spacing="1">DITYA GROUP • EXECUTIVE BRIEFING</text>
+</svg>
+SVG;
+    return 'data:image/svg+xml;base64,' . base64_encode($svg);
+}
+
+function normalize_takeaways($rawTakeaways, string $title, string $category): array {
+    if (is_array($rawTakeaways)) {
+        $cleaned = [];
+        foreach ($rawTakeaways as $item) {
+            $s = strip_md((string)$item);
+            if (mb_strlen($s) > 8) $cleaned[] = $s;
+            if (count($cleaned) >= 5) break;
+        }
+        if (count($cleaned) >= 2) return $cleaned;
+    }
+    return [
+        "Understand the foundational principles behind {$title} without short-term guesswork.",
+        "Combine structured analytical execution with intuitive clarity tailored for {$category}.",
+        "Establish repeatable weekly habits and measurable decision checkpoints to sustain growth.",
+        "Seek high-trust advisory guidance when scaling into complex cross-border or capital decisions.",
+    ];
 }
 
 function extract_json_object(string $raw): ?array {
@@ -458,15 +566,19 @@ function sanitize_blog_slug(string $input): string {
 }
 
 function normalize_blog_draft(array $rawBlog, string $fallbackPrompt, ?array $prevDraft = null): array {
-    $title = strip_md((string)($rawBlog['title'] ?? 'Untitled Ditya Group Article'));
+    $cleanSubject = extract_clean_blog_subject($fallbackPrompt);
+    $title = strip_md((string)($rawBlog['title'] ?? $cleanSubject ?: 'Untitled Ditya Group Article'));
     $slug = sanitize_blog_slug((string)($rawBlog['slug'] ?? ''))
         ?: sanitize_blog_slug($title)
         ?: ('ditya-article-' . time());
     $category = trim((string)($rawBlog['category'] ?? 'Business & Wealth')) ?: 'Business & Wealth';
-    $readTime = trim((string)($rawBlog['readTime'] ?? '6 min read')) ?: '6 min read';
-    $authorName = trim((string)($rawBlog['authorName'] ?? 'Ditya Group Editorial')) ?: 'Ditya Group Editorial';
-    $excerpt = strip_md((string)($rawBlog['excerpt'] ?? ('Insights from Ditya Group on ' . substr($fallbackPrompt, 0, 100))));
     $content = strip_md((string)($rawBlog['content'] ?? ''));
+    $words = str_word_count($content);
+    $calcRead = max(3, min(15, (int)round($words / 180) ?: 5)) . ' min read';
+    $readTime = trim((string)($rawBlog['readTime'] ?? '')) ?: $calcRead;
+    $authorName = trim((string)($rawBlog['authorName'] ?? 'Ditya Group Editorial')) ?: 'Ditya Group Editorial';
+    $excerpt = strip_md((string)($rawBlog['excerpt'] ?? ('Insights from Ditya Group on ' . mb_substr($cleanSubject, 0, 110))));
+    $takeaways = normalize_takeaways($rawBlog['takeaways'] ?? null, $title, $category);
     $imagePrompt = trim((string)($rawBlog['imagePrompt'] ?? "Cinematic editorial cover photography representing {$title}, luxury dark emerald and warm gold lighting, high resolution, ultra sharp, no text, no watermark"));
 
     $draft = [
@@ -477,6 +589,7 @@ function normalize_blog_draft(array $rawBlog, string $fallbackPrompt, ?array $pr
         'authorName' => $authorName,
         'excerpt' => $excerpt,
         'content' => $content,
+        'takeaways' => $takeaways,
         'imagePrompt' => $imagePrompt,
     ];
     if (!empty($prevDraft['imageUrl'])) {
@@ -485,7 +598,7 @@ function normalize_blog_draft(array $rawBlog, string $fallbackPrompt, ?array $pr
     return $draft;
 }
 
-function ai_generate_text_or_blog(array $cfg, string $apiKey, string $mode, string $prompt, array $history, ?array $activeDraft = null, string $requestedModel = ''): array {
+function ai_generate_text_or_blog(array $cfg, string $apiKey, string $mode, string $prompt, array $history, ?array $activeDraft = null, string $requestedModel = '', array $recentTitles = []): array {
     $provider = $cfg['provider'] ?? 'gemini';
     $textModel = $requestedModel ?: ($cfg['textModel'] ?? '');
     $availText = is_array($cfg['availableTextModels'] ?? null) ? $cfg['availableTextModels'] : [];
@@ -500,12 +613,22 @@ function ai_generate_text_or_blog(array $cfg, string $apiKey, string $mode, stri
             'authorName' => $activeDraft['authorName'] ?? '',
             'excerpt' => $activeDraft['excerpt'] ?? '',
             'content' => $activeDraft['content'] ?? '',
+            'takeaways' => $activeDraft['takeaways'] ?? [],
             'imagePrompt' => $activeDraft['imagePrompt'] ?? '',
         ], JSON_UNESCAPED_UNICODE)
         : '';
 
+    $recentAvoidBlock = '';
+    if (!empty($recentTitles)) {
+        $listed = [];
+        foreach (array_slice($recentTitles, 0, 20) as $idx => $rt) {
+            $listed[] = ($idx + 1) . '. ' . $rt;
+        }
+        $recentAvoidBlock = "\n\nANTI-DUPLICATION RULE (IMPORTANT): Review these " . count($listed) . " recently published headlines and DO NOT reuse any of their titles, opening hooks, or identical framing. Pick a fresh angle and unique headline:\n" . implode("\n", $listed);
+    }
+
     $systemPrompt = $mode === 'blog'
-        ? "You are the Senior Editorial AI Writer for Ditya Group (\"Code Your Destiny. Create Your Legacy.\"), uniting stock market trading, wealth management, Global Business Network (GBN), business consultancy, Vedic mathematics, and technology with Vedic astrology, numerology, Vastu, and ancient wisdom.\n\nCRITICAL OUTPUT RULES:\n1. Return ONLY valid JSON:\n{\n  \"assistantReply\": \"Friendly 1-2 sentence editorial summary.\",\n  \"blog\": {\n    \"title\": \"SEO headline (55-80 chars)\",\n    \"slug\": \"clean-kebab-case-slug\",\n    \"category\": \"Choose from: {$categoriesStr}\",\n    \"readTime\": \"e.g., 6 min read\",\n    \"authorName\": \"Ditya Group Editorial\",\n    \"excerpt\": \"Compelling 2-sentence summary (140-200 chars).\",\n    \"content\": \"700-1100 word article separated by \\n\\n. NO raw markdown (no **, ##, ###). Write clean section headings on their own line and use bullet '• '. Any email mentioned must ONLY be groupditya@gmail.com.\",\n    \"imagePrompt\": \"Cinematic 16:9 luxury dark emerald & warm gold cover image prompt with NO text, NO logos, NO watermarks.\"\n  }\n}\n2. Never leave placeholder brackets like [Insert Name].{$draftContext}"
+        ? "You are the Senior Editorial AI Writer for Ditya Group (\"Code Your Destiny. Create Your Legacy.\"), uniting stock market trading, wealth management, Global Business Network (GBN), business consultancy, Vedic mathematics, and technology with Vedic astrology, numerology, Vastu, and ancient wisdom.\nEven if the user types a casual prompt like \"Write a blog about...\", extract the real core topic cleanly for the headline.\n\nCRITICAL OUTPUT RULES:\n1. Return ONLY valid JSON:\n{\n  \"assistantReply\": \"Friendly 1-2 sentence editorial summary.\",\n  \"blog\": {\n    \"title\": \"SEO headline (55-80 chars)\",\n    \"slug\": \"clean-kebab-case-slug\",\n    \"category\": \"Choose from: {$categoriesStr}\",\n    \"readTime\": \"e.g., 6 min read\",\n    \"authorName\": \"Ditya Group Editorial\",\n    \"excerpt\": \"Compelling 2-sentence summary (140-200 chars).\",\n    \"takeaways\": [\"Key takeaway 1\", \"Key takeaway 2\", \"Key takeaway 3\", \"Key takeaway 4\"],\n    \"content\": \"700-1100 word article separated by \\n\\n. NO raw markdown (no **, ##, ###, __, backticks). Write clean section headings on their own line and use bullet '• '. Any email mentioned must ONLY be groupditya@gmail.com.\",\n    \"imagePrompt\": \"Cinematic 16:9 luxury dark emerald & warm gold cover image prompt with NO text, NO logos, NO watermarks.\"\n  }\n}\n2. Ensure writing sounds human-edited and never leave placeholder brackets like [Insert Name].{$recentAvoidBlock}{$draftContext}"
         : "You are the Ditya Group Executive AI Strategist & Editorial Assistant helping plan high-converting blog topics, outlines, SEO ideas, and image prompts across Ditya Group's 6 Houses and Global Business Network. If mentioning company contact email, only use groupditya@gmail.com.";
 
     $recentHistory = [];
@@ -903,4 +1026,283 @@ function ai_generate_image_asset(array $cfg, string $apiKey, string $prompt, str
         return ['mimeType' => $fetched['mimeType'], 'base64' => $fetched['base64'], 'usedModel' => $model];
     }
     throw new RuntimeException('Custom provider did not return image data.');
+}
+
+// =========================================================================
+// RESILIENT DUAL-PROVIDER + DETERMINISTIC FALLBACK STUDIO ENGINE
+// =========================================================================
+
+function ai_build_backup_cfg(array $cfg): ?array {
+    $enc = (string)($cfg['encryptedBackupApiKey'] ?? '');
+    if ($enc === '') return null;
+    $key = decrypt_secret($enc);
+    if ($key === '') return null;
+    return [
+        'apiKey' => $key,
+        'cfg' => [
+            'provider' => $cfg['backupProvider'] ?? 'openai',
+            'baseUrl' => $cfg['backupBaseUrl'] ?? '',
+            'textModel' => $cfg['backupTextModel'] ?? '',
+            'imageModel' => $cfg['backupImageModel'] ?? '',
+            'availableTextModels' => [],
+            'availableImageModels' => [],
+        ],
+    ];
+}
+
+function ai_generate_deterministic_blog(string $rawTopic, string $preferredCategory = 'Business & Wealth', string $instructions = '', array $recentTitles = []): array {
+    $subject = extract_clean_blog_subject($rawTopic);
+    $repeatHit = false;
+    foreach ($recentTitles as $rt) {
+        if (str_contains(strtolower($rt), strtolower($subject))) {
+            $repeatHit = true;
+            break;
+        }
+    }
+    $angle = $repeatHit ? 'A Practical Execution Framework' : 'Essential Principles & Modern Strategy';
+    $title = mb_substr("{$subject}: {$angle}", 0, 82);
+    $category = trim($preferredCategory) ?: 'Business & Wealth';
+    $slug = sanitize_blog_slug($title) ?: ('ditya-editorial-' . time());
+    $instrNote = trim($instructions) !== '' ? ("\n\nEditorial Focus:\n" . strip_md(trim($instructions))) : '';
+
+    $content = implode("\n\n", [
+        "{$subject} represents one of the highest-leverage areas for founders, investors, and disciplined leaders seeking sustainable results without reactive noise.",
+        "At Ditya Group, our advisory model bridges structured analytical discipline with timeless strategic alignment. Rather than treating decisions as isolated events, high-trust organizations evaluate timing, structural clarity, and long-term compounding together.{$instrNote}",
+        "1. Establishing Clear Diagnostic Foundations\nBefore committing resources or expanding commitments around {$subject}, define objective benchmarks:\n• Clarify your 90-day outcome metric and risk boundary.\n• Audit existing habits or operational bottlenecks creating friction.\n• Separate noisy short-term sentiment from repeatable structural signals.",
+        "2. Harmonizing Execution Rhythm with Aligned Timing\nConsistency multiplies outcomes when strategy meets poised timing:\n• Schedule weekly strategic review blocks free from reactive interruptions.\n• Pair quantitative tracking with calm, centered judgment under market shifts.\n• Document lessons learned from each milestone so institutional clarity compounds.",
+        "3. Turning Insight into Measurable Everyday Momentum\nKnowledge alone rarely shifts outcomes without disciplined implementation. Start with one concrete adjustment today, review it after fourteen days, and refine your trajectory alongside experienced mentors.",
+        "Looking to apply {$subject} directly to your personal roadmap or enterprise strategy? Reach out to our advisory desk at groupditya@gmail.com to schedule a 1-on-1 discovery consultation.",
+    ]);
+
+    return [
+        'title' => $title,
+        'slug' => $slug,
+        'category' => $category,
+        'readTime' => '5 min read',
+        'authorName' => 'Ditya Group Editorial',
+        'excerpt' => "Explore how structured strategy, decisive execution, and aligned perspective elevate your results across {$subject}.",
+        'content' => $content,
+        'takeaways' => [
+            "Define objective 90-day success metrics before committing major capital or time to {$subject}.",
+            'Separate short-term market noise from repeatable structural fundamentals.',
+            'Review outcomes weekly to compound clarity, discipline, and strategic confidence.',
+            'Pair practical analytical governance with personalized mentorship for accelerated execution.',
+        ],
+        'imagePrompt' => "Cinematic wide editorial artwork representing {$subject}, emerald marble and warm gold accents, no text",
+        'imageUrl' => build_themed_svg_cover_data_url($title, $category),
+    ];
+}
+
+function ai_generate_blog_with_smart_fallback(?array $cfg, string $prompt, array $history = [], ?array $activeDraft = null, array $recentTitles = [], string $preferredCategory = 'Business & Wealth', string $instructions = ''): array {
+    $fullPrompt = trim($prompt);
+    if (trim($instructions) !== '') {
+        $fullPrompt .= "\n\nAdditional style/editorial instructions: " . trim($instructions);
+    }
+    if (trim($preferredCategory) !== '') {
+        $fullPrompt .= "\nPreferred category: " . trim($preferredCategory);
+    }
+
+    if ($cfg && !empty($cfg['encryptedApiKey'])) {
+        $primaryKey = decrypt_secret((string)$cfg['encryptedApiKey']);
+        if ($primaryKey !== '') {
+            try {
+                $res = ai_generate_text_or_blog($cfg, $primaryKey, 'blog', $fullPrompt, $history, $activeDraft, '', $recentTitles);
+                if (!empty($res['blogDraft'])) {
+                    return [
+                        'draft' => $res['blogDraft'],
+                        'usedModel' => $res['usedModel'] ?? 'primary-ai',
+                        'usedFallback' => false,
+                        'refreshedTextModels' => $res['refreshedTextModels'] ?? null,
+                    ];
+                }
+            } catch (Throwable $e) {
+                error_log('[HostingerPHP] Primary AI blog generation failed, checking backup: ' . $e->getMessage());
+            }
+        }
+    }
+
+    $backup = $cfg ? ai_build_backup_cfg($cfg) : null;
+    if ($backup) {
+        try {
+            $res = ai_generate_text_or_blog($backup['cfg'], $backup['apiKey'], 'blog', $fullPrompt, $history, $activeDraft, '', $recentTitles);
+            if (!empty($res['blogDraft'])) {
+                return ['draft' => $res['blogDraft'], 'usedModel' => ($backup['cfg']['provider'] . ':' . ($res['usedModel'] ?? 'backup')), 'usedFallback' => false];
+            }
+        } catch (Throwable $e) {
+            error_log('[HostingerPHP] Backup AI blog generation failed, using deterministic editorial engine: ' . $e->getMessage());
+        }
+    }
+
+    return [
+        'draft' => ai_generate_deterministic_blog($prompt, $preferredCategory ?: 'Business & Wealth', $instructions, $recentTitles),
+        'usedModel' => 'ditya-editorial-fallback',
+        'usedFallback' => true,
+    ];
+}
+
+function ai_generate_cover_with_smart_fallback(?array $cfg, string $title, string $category, string $imagePrompt = ''): array {
+    $prompt = trim($imagePrompt) !== ''
+        ? $imagePrompt
+        : "Luxury editorial 16:9 cover artwork representing {$title}, deep emerald and warm gold accents, ultra-sharp, no text, no logos, no watermark";
+    $style = 'Editorial luxury photography, dark emerald and warm gold accents, ultra-sharp, no text';
+
+    if ($cfg && !empty($cfg['encryptedApiKey'])) {
+        $primaryKey = decrypt_secret((string)$cfg['encryptedApiKey']);
+        if ($primaryKey !== '') {
+            try {
+                $img = ai_generate_image_asset($cfg, $primaryKey, $prompt, '16:9', $style, '');
+                return [
+                    'dataUrl' => 'data:' . ($img['mimeType'] ?? 'image/png') . ';base64,' . $img['base64'],
+                    'usedModel' => $img['usedModel'] ?? 'primary-image',
+                    'isSvgFallback' => false,
+                ];
+            } catch (Throwable $e) {
+                error_log('[HostingerPHP] Primary AI cover image failed: ' . $e->getMessage());
+            }
+        }
+    }
+
+    $backup = $cfg ? ai_build_backup_cfg($cfg) : null;
+    if ($backup) {
+        try {
+            $img = ai_generate_image_asset($backup['cfg'], $backup['apiKey'], $prompt, '16:9', $style, '');
+            return [
+                'dataUrl' => 'data:' . ($img['mimeType'] ?? 'image/png') . ';base64,' . $img['base64'],
+                'usedModel' => $img['usedModel'] ?? 'backup-image',
+                'isSvgFallback' => false,
+            ];
+        } catch (Throwable $e) {
+            error_log('[HostingerPHP] Backup AI cover image failed: ' . $e->getMessage());
+        }
+    }
+
+    return [
+        'dataUrl' => build_themed_svg_cover_data_url($title, $category),
+        'usedModel' => 'ditya-svg-cover',
+        'isSvgFallback' => true,
+    ];
+}
+
+function ai_generate_qa_questions_with_fallback(?array $cfg, string $subject): array {
+    $clean = extract_clean_blog_subject($subject);
+    $prompt = "Generate exactly 6 realistic, searchable customer FAQ questions about: \"{$clean}\" tailored for Ditya Group readers (executive consulting, wealth strategy, Vedic numerology/astrology, mathematics, or global business networking). Return ONLY valid JSON: { \"questions\": [\"Q1?\", \"Q2?\", \"Q3?\", \"Q4?\", \"Q5?\", \"Q6?\"] }";
+
+    $candidates = [];
+    if ($cfg && !empty($cfg['encryptedApiKey'])) {
+        $pk = decrypt_secret((string)$cfg['encryptedApiKey']);
+        if ($pk !== '') $candidates[] = ['cfg' => $cfg, 'key' => $pk];
+    }
+    $backup = $cfg ? ai_build_backup_cfg($cfg) : null;
+    if ($backup) $candidates[] = ['cfg' => $backup['cfg'], 'key' => $backup['apiKey']];
+
+    foreach ($candidates as $cand) {
+        try {
+            $res = ai_generate_text_or_blog($cand['cfg'], $cand['key'], 'chat', $prompt, [], null, '');
+            $parsed = extract_json_object((string)($res['assistantText'] ?? ''));
+            if ($parsed && !empty($parsed['questions']) && is_array($parsed['questions'])) {
+                $qs = [];
+                foreach ($parsed['questions'] as $q) {
+                    $s = strip_md((string)$q);
+                    if ($s !== '') $qs[] = $s;
+                    if (count($qs) >= 6) break;
+                }
+                if (count($qs) >= 3) {
+                    return ['questions' => $qs, 'usedModel' => $res['usedModel'] ?? 'ai'];
+                }
+            }
+        } catch (Throwable $e) {
+            error_log('[HostingerPHP] Q&A questions AI attempt failed: ' . $e->getMessage());
+        }
+    }
+
+    return [
+        'usedModel' => 'ditya-qa-fallback',
+        'questions' => [
+            "How does {$clean} create measurable advantages for founders and families?",
+            "What are the most common mistakes beginners make with {$clean}?",
+            "How long does it take to see real progress when applying {$clean}?",
+            "How do Ditya Group advisors combine modern analytics with traditional wisdom on {$clean}?",
+            "What first three steps should someone take this week to start with {$clean}?",
+            "When is the right time to book a 1-on-1 expert consultation for {$clean}?",
+        ],
+    ];
+}
+
+function ai_generate_qa_answer_with_fallback(?array $cfg, string $subject, string $question): array {
+    $clean = extract_clean_blog_subject($subject);
+    $prompt = "Subject: \"{$clean}\"\nCustomer Question: \"{$question}\"\nWrite both a crisp 2-sentence shortAnswer and a structured 2-3 paragraph detailedAnswer (no ** markdown stars or code backticks). Return ONLY valid JSON: { \"shortAnswer\": \"...\", \"detailedAnswer\": \"...\" }";
+
+    $candidates = [];
+    if ($cfg && !empty($cfg['encryptedApiKey'])) {
+        $pk = decrypt_secret((string)$cfg['encryptedApiKey']);
+        if ($pk !== '') $candidates[] = ['cfg' => $cfg, 'key' => $pk];
+    }
+    $backup = $cfg ? ai_build_backup_cfg($cfg) : null;
+    if ($backup) $candidates[] = ['cfg' => $backup['cfg'], 'key' => $backup['apiKey']];
+
+    foreach ($candidates as $cand) {
+        try {
+            $res = ai_generate_text_or_blog($cand['cfg'], $cand['key'], 'chat', $prompt, [], null, '');
+            $parsed = extract_json_object((string)($res['assistantText'] ?? ''));
+            if ($parsed && !empty($parsed['shortAnswer']) && !empty($parsed['detailedAnswer'])) {
+                return [
+                    'shortAnswer' => strip_md((string)$parsed['shortAnswer']),
+                    'detailedAnswer' => strip_md((string)$parsed['detailedAnswer']),
+                    'usedModel' => $res['usedModel'] ?? 'ai',
+                ];
+            }
+        } catch (Throwable $e) {
+            error_log('[HostingerPHP] Q&A answer AI attempt failed: ' . $e->getMessage());
+        }
+    }
+
+    $qBase = rtrim(trim($question), '?');
+    return [
+        'usedModel' => 'ditya-qa-fallback',
+        'shortAnswer' => "{$qBase} starts with diagnosing your baseline goals and implementing consistent, time-tested weekly checkpoints around {$clean}.",
+        'detailedAnswer' => "Addressing \"{$question}\" requires balancing clear practical execution with long-term strategic alignment.\n\nStart by defining objective expectations for {$clean}, auditing current bottlenecks, and tracking one measurable indicator every week.\n\nFor tailored guidance, our Ditya Group advisory team (groupditya@gmail.com) helps personalize strategies across wealth, enterprise operations, and Vedic alignment.",
+    ];
+}
+
+function get_blog_scheduler_config(): array {
+    $defaults = [
+        'enabled' => false,
+        'interval' => '24h',
+        'defaultCategory' => 'Business & Wealth',
+        'publishMode' => 'publish',
+        'autoTopicsPool' => [
+            'How Vedic Numerology Aligns Founder Decisions with High-Growth Cycles',
+            'Building High-Trust Global Partnerships Across Emerging Markets',
+            'Disciplined Capital Allocation Principles for Long-Term Wealth Creation',
+            'Vedic Mathematics Speed Techniques for Executive Quantitative Thinking',
+            'Designing Calm Focus & Decision Clarity in Volatile Financial Markets',
+            'Vastu & Spatial Alignment Strategies for Modern Leadership Offices',
+        ],
+        'queue' => [],
+        'lastRunAt' => null,
+        'nextRunAt' => null,
+    ];
+    $row = get_page_content_row(BLOG_SCHEDULER_SLUG);
+    if ($row && !empty($row['data'])) {
+        $parsed = json_decode($row['data'], true);
+        if (is_array($parsed)) {
+            $merged = array_merge($defaults, $parsed);
+            if (!is_array($merged['queue'] ?? null)) $merged['queue'] = [];
+            if (!is_array($merged['autoTopicsPool'] ?? null) || empty($merged['autoTopicsPool'])) {
+                $merged['autoTopicsPool'] = $defaults['autoTopicsPool'];
+            }
+            return $merged;
+        }
+    }
+    return $defaults;
+}
+
+function save_blog_scheduler_config(array $cfg): array {
+    $cfg['updatedAt'] = gmdate('c');
+    upsert_page_content_row(
+        BLOG_SCHEDULER_SLUG,
+        'Admin Blog Auto-Scheduler',
+        json_encode($cfg, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
+    );
+    return $cfg;
 }

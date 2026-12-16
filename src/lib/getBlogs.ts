@@ -45,7 +45,28 @@ export interface CachedBlogItem {
   authorRole?: string;
   image: string;
   date: string;
+  takeaways?: string[];
+  featured?: boolean;
   content: string[];
+}
+
+export function parseTakeawaysColumn(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((x) => String(x || '').trim()).filter(Boolean);
+  }
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.map((x) => String(x || '').trim()).filter(Boolean);
+    }
+  } catch {
+    // fallback newline split
+  }
+  return raw
+    .split(/\r?\n/)
+    .map((x) => x.replace(/^\s*[-•*]\s*/, '').trim())
+    .filter(Boolean);
 }
 
 interface CacheRecord<T> {
@@ -93,7 +114,7 @@ export async function getLatestBlogs(limit = 3): Promise<CachedBlogItem[]> {
     try {
       const dbPromise = prisma.blog.findMany({
         where: { published: true },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ featured: 'desc' }, { createdAt: 'desc' }],
         take: limit,
       });
 
@@ -114,6 +135,8 @@ export async function getLatestBlogs(limit = 3): Promise<CachedBlogItem[]> {
           author: p.authorName || 'Ditya Group',
           image: materializeStaticBlogImage(p.image, p.slug),
           date: safeFormatDate(p.createdAt),
+          takeaways: parseTakeawaysColumn(p.takeaways),
+          featured: Boolean(p.featured),
           content: (p.content || '').split('\n\n').filter(Boolean),
         }));
 
@@ -158,7 +181,7 @@ export async function getAllPublishedBlogs(): Promise<CachedBlogItem[]> {
     try {
       const dbPromise = prisma.blog.findMany({
         where: { published: true },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ featured: 'desc' }, { createdAt: 'desc' }],
       });
 
       const timeoutPromise = new Promise<never>((_, reject) =>
@@ -183,6 +206,8 @@ export async function getAllPublishedBlogs(): Promise<CachedBlogItem[]> {
       readTime: p.readTime || '5 min read',
       author: p.authorName || 'Ditya Group',
       image: materializeStaticBlogImage(p.image, p.slug),
+      takeaways: parseTakeawaysColumn(p.takeaways),
+      featured: Boolean(p.featured),
       content: (p.content || '').split('\n\n').filter(Boolean),
     }))
     .filter((item) => Boolean(item.slug));
@@ -243,6 +268,8 @@ export const getBlogBySlug = cache(async (slug: string): Promise<CachedBlogItem 
           readTime: dbPost.readTime || '5 min read',
           excerpt: dbPost.excerpt || '',
           image: materializeStaticBlogImage(dbPost.image, dbPost.slug || slug),
+          takeaways: parseTakeawaysColumn(dbPost.takeaways),
+          featured: Boolean(dbPost.featured),
           content: (dbPost.content || '').split('\n\n').filter(Boolean),
         };
       }

@@ -14,6 +14,7 @@ import {
   Tag,
   Search,
   BookOpen,
+  Star,
 } from 'lucide-react';
 import { useConsultation } from '@/contexts/ConsultationContext';
 import SafeImage from '@/components/SafeImage';
@@ -24,6 +25,8 @@ export interface BlogPostItem {
   slug: string;
   category: string;
   excerpt: string;
+  takeaways?: string[];
+  featured?: boolean;
   date: string;
   readTime: string;
   image?: string;
@@ -206,10 +209,16 @@ export default function BlogListingClient({ initialPosts }: BlogListingClientPro
                           fill
                           className="object-cover object-center group-hover:scale-105 transition-transform duration-500 ease-out"
                         />
-                        <div className="absolute top-3.5 left-3.5 z-10 pointer-events-none">
+                        <div className="absolute top-3.5 left-3.5 right-3.5 z-10 pointer-events-none flex items-center justify-between gap-2">
                           <span className="text-[10px] font-extrabold uppercase tracking-wider text-white bg-[#059669] px-2.5 py-1 rounded-full shadow-md">
                             {post.category}
                           </span>
+                          {post.featured && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-[#041614] bg-amber-300/95 px-2.5 py-1 rounded-full shadow-md">
+                              <Star className="w-3 h-3 fill-[#041614]" />
+                              <span>Featured</span>
+                            </span>
+                          )}
                         </div>
                       </Link>
 

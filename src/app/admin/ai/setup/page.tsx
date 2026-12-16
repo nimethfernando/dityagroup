@@ -19,6 +19,9 @@ import {
   Trash2,
   ExternalLink,
   RefreshCw,
+  ChevronDown,
+  ChevronUp,
+  Layers,
 } from 'lucide-react';
 import type { AIProvider, PublicAIConfig } from '@/lib/aiStorage';
 
@@ -87,6 +90,19 @@ export default function AdminAISetupPage() {
   const [detectedTextModels, setDetectedTextModels] = useState<string[]>([]);
   const [detectedImageModels, setDetectedImageModels] = useState<string[]>([]);
 
+  // Optional Backup AI Provider (Automatic Failover)
+  const [showBackupPanel, setShowBackupPanel] = useState(false);
+  const [backupProvider, setBackupProvider] = useState<AIProvider>('openai');
+  const [backupApiKey, setBackupApiKey] = useState('');
+  const [showBackupKey, setShowBackupKey] = useState(false);
+  const [backupBaseUrl, setBackupBaseUrl] = useState('');
+  const [backupTextModel, setBackupTextModel] = useState('');
+  const [backupImageModel, setBackupImageModel] = useState('');
+  const [backupTextModels, setBackupTextModels] = useState<string[]>([]);
+  const [backupImageModels, setBackupImageModels] = useState<string[]>([]);
+  const [testingBackup, setTestingBackup] = useState(false);
+  const [clearingBackup, setClearingBackup] = useState(false);
+
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -112,6 +128,17 @@ export default function AdminAISetupPage() {
             setImageModel(cfg.imageModel || '');
             setDetectedTextModels(cfg.availableTextModels || []);
             setDetectedImageModels(cfg.availableImageModels || []);
+          } else {
+            setBackupProvider('gemini');
+          }
+          if (cfg.backupConfigured) {
+            if (cfg.backupProvider) setBackupProvider(cfg.backupProvider);
+            setBackupBaseUrl(cfg.backupBaseUrl || '');
+            setBackupTextModel(cfg.backupTextModel || '');
+            setBackupImageModel(cfg.backupImageModel || '');
+            setShowBackupPanel(true);
+          } else if (cfg.provider === 'openai') {
+            setBackupProvider('gemini');
           }
         }
       } catch {
@@ -202,6 +229,102 @@ export default function AdminAISetupPage() {
     }
   };
 
+  const handleTestBackupConnection = async () => {
+    setStatusMsg(null);
+    const hasSavedBackup = Boolean(
+      existingConfig?.backupConfigured && existingConfig.backupProvider === backupProvider
+    );
+    if (!backupApiKey.trim() && !hasSavedBackup) {
+      setStatusMsg({
+        type: 'error',
+        text: 'Please paste your backup AI API key first to verify and detect models.',
+      });
+      return;
+    }
+
+    setTestingBackup(true);
+    try {
+      const res = await fetch('/api/admin/ai/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          testOnly: true,
+          testTarget: 'backup',
+          backupProvider,
+          backupApiKey: backupApiKey.trim() || undefined,
+          backupBaseUrl: backupBaseUrl.trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        const tm: string[] = json.data?.textModels || [];
+        const im: string[] = json.data?.imageModels || [];
+        setBackupTextModels(tm);
+        setBackupImageModels(im);
+        if (json.data?.recommendedTextModel) {
+          setBackupTextModel(json.data.recommendedTextModel);
+        }
+        if (json.data?.recommendedImageModel) {
+          setBackupImageModel(json.data.recommendedImageModel);
+        }
+        setStatusMsg({
+          type: 'success',
+          text: json.message || 'Backup AI key verified! Models loaded.',
+        });
+      } else {
+        setStatusMsg({
+          type: 'error',
+          text: json.message || 'Could not verify backup API key.',
+        });
+      }
+    } catch {
+      setStatusMsg({
+        type: 'error',
+        text: 'Network error while verifying backup API key.',
+      });
+    } finally {
+      setTestingBackup(false);
+    }
+  };
+
+  const handleRemoveBackupKey = async () => {
+    if (!confirm('Remove the saved Backup AI provider key?')) return;
+    setClearingBackup(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch('/api/admin/ai/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clearBackup: true }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setExistingConfig(json.data || existingConfig);
+        setBackupApiKey('');
+        setBackupTextModel('');
+        setBackupImageModel('');
+        setBackupTextModels([]);
+        setBackupImageModels([]);
+        setStatusMsg({
+          type: 'success',
+          text: 'Backup AI key removed. Built-in editorial fallback remains active.',
+        });
+      } else {
+        setStatusMsg({
+          type: 'error',
+          text: json.message || 'Failed to remove backup key.',
+        });
+      }
+    } catch {
+      setStatusMsg({
+        type: 'error',
+        text: 'Network error while removing backup key.',
+      });
+    } finally {
+      setClearingBackup(false);
+    }
+  };
+
   const handleSaveAndRedirect = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatusMsg(null);
@@ -228,6 +351,12 @@ export default function AdminAISetupPage() {
           baseUrl: baseUrl.trim() || undefined,
           textModel: textModel.trim() || undefined,
           imageModel: imageModel.trim() || undefined,
+          backupProvider:
+            backupApiKey.trim() || existingConfig?.backupConfigured ? backupProvider : undefined,
+          backupApiKey: backupApiKey.trim() || undefined,
+          backupBaseUrl: backupBaseUrl.trim() || undefined,
+          backupTextModel: backupTextModel.trim() || undefined,
+          backupImageModel: backupImageModel.trim() || undefined,
         }),
       });
 
@@ -316,15 +445,31 @@ export default function AdminAISetupPage() {
             </p>
           </div>
 
-          {existingConfig?.configured && (
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <Link
-              href="/admin/ai"
-              className="px-4 py-2.5 bg-[#041614] dark:bg-[#059669] hover:opacity-90 text-white rounded-xl text-xs font-bold inline-flex items-center space-x-2 shadow-md transition-all shrink-0"
+              href="/admin/blogs"
+              className="px-4 py-2.5 bg-white dark:bg-[#061A17] border border-gray-200 dark:border-white/15 hover:border-[#059669] text-[#041614] dark:text-white rounded-xl text-xs font-bold inline-flex items-center space-x-2 shadow-sm transition-all"
             >
-              <span>Open AI Studio</span>
-              <ArrowRight className="w-4 h-4" />
+              <span>Blog Studio & Scheduler</span>
             </Link>
-          )}
+            {existingConfig?.configured && (
+              <Link
+                href="/admin/ai"
+                className="px-4 py-2.5 bg-[#041614] dark:bg-[#059669] hover:opacity-90 text-white rounded-xl text-xs font-bold inline-flex items-center space-x-2 shadow-md transition-all"
+              >
+                <span>Open AI Studio</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+            )}
+          </div>
+        </div>
+
+        {/* Reliability Guarantee Notice */}
+        <div className="mb-6 rounded-2xl border border-emerald-200/80 dark:border-emerald-500/20 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 flex items-start gap-3">
+          <ShieldCheck className="w-5 h-5 text-[#059669] dark:text-emerald-400 shrink-0 mt-0.5" />
+          <div className="text-xs text-[#041614] dark:text-gray-200 leading-relaxed">
+            <span className="font-bold">3-Layer Smart Fallback Protection:</span> If your primary AI key reaches a quota limit or experiences downtime, Blog Publishing &amp; Auto-Scheduling automatically switch to your optional Backup AI provider—and even with zero API keys set, the built-in Ditya Editorial Engine writes structured articles and crisp themed SVG cover banners without errors.
+          </div>
         </div>
 
         {/* Configuration Card */}
@@ -546,6 +691,190 @@ export default function AdminAISetupPage() {
                     />
                   )}
                 </div>
+              </div>
+
+              {/* Step 4: Optional Backup AI Failover */}
+              <div className="rounded-2xl border border-gray-200 dark:border-white/10 bg-[#F8FAFC] dark:bg-white/[0.02] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowBackupPanel((v) => !v)}
+                  className="w-full px-4 py-3.5 flex items-center justify-between text-left hover:bg-gray-100/70 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Layers className="w-4 h-4 text-[#059669] shrink-0" />
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-extrabold text-[#041614] dark:text-white uppercase tracking-wider">
+                          4. Optional Backup AI Provider (Automatic Failover)
+                        </span>
+                        {existingConfig?.backupConfigured && (
+                          <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-[#059669] dark:text-emerald-300">
+                            Connected ({existingConfig.backupProvider?.toUpperCase()} {existingConfig.backupKeyHint})
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
+                        Recommended if using OpenAI or Gemini heavily—automatically takes over if primary credits run out.
+                      </p>
+                    </div>
+                  </div>
+                  {showBackupPanel ? (
+                    <ChevronUp className="w-4 h-4 text-gray-400 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-gray-400 shrink-0" />
+                  )}
+                </button>
+
+                {showBackupPanel && (
+                  <div className="p-4 pt-3 border-t border-gray-200 dark:border-white/10 space-y-4">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {PROVIDERS.map((p) => (
+                        <button
+                          key={`backup-${p.id}`}
+                          type="button"
+                          onClick={() => setBackupProvider(p.id)}
+                          className={`px-3 py-2 rounded-xl border text-left text-xs font-bold transition-all cursor-pointer ${
+                            backupProvider === p.id
+                              ? 'border-[#059669] bg-emerald-50 dark:bg-emerald-500/15 text-[#059669] dark:text-emerald-300'
+                              : 'border-gray-200 dark:border-white/10 bg-white dark:bg-[#030F0E] text-gray-600 dark:text-gray-300'
+                          }`}
+                        >
+                          {p.name}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-bold text-[#041614] dark:text-gray-200 uppercase tracking-wider mb-1.5">
+                          Backup API Key
+                        </label>
+                        <div className="relative flex items-center">
+                          <input
+                            type={showBackupKey ? 'text' : 'password'}
+                            value={backupApiKey}
+                            onChange={(e) => setBackupApiKey(e.target.value)}
+                            placeholder={
+                              existingConfig?.backupConfigured && existingConfig.backupProvider === backupProvider
+                                ? `Saved (${existingConfig.backupKeyHint}) — enter only to replace`
+                                : PROVIDERS.find((x) => x.id === backupProvider)?.keyPlaceholder || 'Enter backup key...'
+                            }
+                            className="w-full pr-10 pl-3 py-2.5 text-xs font-mono bg-white dark:bg-[#030F0E] text-[#041614] dark:text-white border border-gray-300 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#059669]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowBackupKey((v) => !v)}
+                            className="absolute right-3 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer"
+                            title={showBackupKey ? 'Hide key' : 'Show key'}
+                          >
+                            {showBackupKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      {backupProvider === 'custom' && (
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-bold text-[#041614] dark:text-gray-200 uppercase tracking-wider mb-1.5">
+                            Backup Custom Base URL
+                          </label>
+                          <input
+                            type="url"
+                            value={backupBaseUrl}
+                            onChange={(e) => setBackupBaseUrl(e.target.value)}
+                            placeholder="https://api.groq.com/openai/v1"
+                            className="w-full px-3 py-2.5 text-xs font-mono bg-white dark:bg-[#030F0E] text-[#041614] dark:text-white border border-gray-300 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#059669]"
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#041614] dark:text-gray-200 uppercase tracking-wider mb-1.5">
+                          Backup Text Model
+                        </label>
+                        {backupTextModels.length > 0 ? (
+                          <select
+                            value={backupTextModel}
+                            onChange={(e) => setBackupTextModel(e.target.value)}
+                            className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-[#030F0E] text-[#041614] dark:text-white border border-gray-300 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#059669]"
+                          >
+                            {backupTextModels.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type="text"
+                            value={backupTextModel}
+                            onChange={(e) => setBackupTextModel(e.target.value)}
+                            placeholder="Auto-selected on verify/save"
+                            className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-[#030F0E] text-[#041614] dark:text-white border border-gray-300 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#059669]"
+                          />
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#041614] dark:text-gray-200 uppercase tracking-wider mb-1.5">
+                          Backup Image Model
+                        </label>
+                        {backupImageModels.length > 0 ? (
+                          <select
+                            value={backupImageModel}
+                            onChange={(e) => setBackupImageModel(e.target.value)}
+                            className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-[#030F0E] text-[#041614] dark:text-white border border-gray-300 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#059669]"
+                          >
+                            {backupImageModels.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type="text"
+                            value={backupImageModel}
+                            onChange={(e) => setBackupImageModel(e.target.value)}
+                            placeholder="Auto-selected on verify/save"
+                            className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-[#030F0E] text-[#041614] dark:text-white border border-gray-300 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#059669]"
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleTestBackupConnection}
+                        disabled={testingBackup || saving}
+                        className="px-3.5 py-2 rounded-xl border border-emerald-300 dark:border-emerald-500/30 bg-white dark:bg-[#030F0E] hover:bg-emerald-50 dark:hover:bg-emerald-500/10 text-[#059669] dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        {testingBackup ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        )}
+                        <span>{testingBackup ? 'Verifying Backup...' : 'Verify Backup Key'}</span>
+                      </button>
+
+                      {existingConfig?.backupConfigured && (
+                        <button
+                          type="button"
+                          onClick={handleRemoveBackupKey}
+                          disabled={clearingBackup || saving}
+                          className="px-3.5 py-2 rounded-xl border border-red-200 dark:border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {clearingBackup ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>Remove Backup Key</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Action Buttons */}

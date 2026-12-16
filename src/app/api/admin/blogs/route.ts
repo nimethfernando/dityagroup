@@ -4,8 +4,9 @@ import { prisma } from '@/lib/prisma';
 import { cookies } from 'next/headers';
 import { verifyAdminToken, ADMIN_COOKIE_NAME } from '@/lib/auth';
 import { BLOG_POSTS } from '@/lib/blogData';
-import { invalidateBlogCache } from '@/lib/getBlogs';
+import { invalidateBlogCache, parseTakeawaysColumn } from '@/lib/getBlogs';
 import { triggerHostingerDeploy } from '@/lib/hostingerSync';
+import { deduplicateBlogSlug, encodeTakeaways } from '@/lib/blogAiServer';
 
 async function checkAdminAuth() {
   const cookieStore = await cookies();
@@ -21,7 +22,7 @@ export async function GET() {
     }
 
     let dbBlogs = await prisma.blog.findMany({
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ featured: 'desc' }, { createdAt: 'desc' }],
     });
 
     // Auto-seed default 6 articles if database is empty
@@ -44,11 +45,16 @@ export async function GET() {
         });
       }
       dbBlogs = await prisma.blog.findMany({
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ featured: 'desc' }, { createdAt: 'desc' }],
       });
     }
 
-    return NextResponse.json({ success: true, data: dbBlogs });
+    const formatted = dbBlogs.map((b) => ({
+      ...b,
+      takeaways: parseTakeawaysColumn(b.takeaways),
+    }));
+
+    return NextResponse.json({ success: true, data: formatted });
   } catch (error) {
     console.error('Error fetching blogs:', error);
     // Fallback to in-memory BLOG_POSTS if database is unreachable
@@ -76,23 +82,42 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { title, slug, excerpt, content, category, readTime, authorName, image } = body;
+    const {
+      title,
+      slug,
+      excerpt,
+      content,
+      category,
+      readTime,
+      authorName,
+      image,
+      takeaways,
+      published = true,
+      featured = false,
+      autoDedupeSlug = false,
+    } = body;
 
     if (!title || !slug || !content) {
       return NextResponse.json({ success: false, message: 'Title, slug, and content are required' }, { status: 400 });
     }
 
+    const finalSlug = autoDedupeSlug
+      ? await deduplicateBlogSlug(String(slug))
+      : String(slug).trim().toLowerCase();
+
     const created = await prisma.blog.create({
       data: {
         title: title.trim(),
-        slug: slug.trim().toLowerCase(),
+        slug: finalSlug,
         excerpt: excerpt?.trim() || '',
         content: content.trim(),
+        takeaways: encodeTakeaways(takeaways),
         category: category?.trim() || 'Ditya Astroverse',
         readTime: readTime?.trim() || '5 min read',
         authorName: authorName?.trim() || 'Ditya Divine Code Team',
         image: image?.trim() || '/images/hero-banner.jpeg',
-        published: true,
+        published: Boolean(published),
+        featured: Boolean(featured),
       },
     });
 
@@ -124,7 +149,7 @@ export async function PUT(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { id, title, slug, excerpt, content, category, readTime, authorName, image, published } = body;
+    const { id, title, slug, excerpt, content, category, readTime, authorName, image, published, featured, takeaways } = body;
 
     if (!id || !title || !slug || !content) {
       return NextResponse.json({ success: false, message: 'ID, title, slug, and content are required' }, { status: 400 });
@@ -137,11 +162,13 @@ export async function PUT(req: NextRequest) {
         slug: slug.trim().toLowerCase(),
         excerpt: excerpt?.trim() || '',
         content: content.trim(),
+        ...(takeaways !== undefined ? { takeaways: encodeTakeaways(takeaways) } : {}),
         category: category?.trim() || 'Ditya Astroverse',
         readTime: readTime?.trim() || '5 min read',
         authorName: authorName?.trim() || 'Ditya Divine Code Team',
         image: image?.trim() || '/images/hero-banner.jpeg',
-        published: published !== undefined ? published : true,
+        published: published !== undefined ? Boolean(published) : true,
+        ...(featured !== undefined ? { featured: Boolean(featured) } : {}),
       },
     });
 
@@ -196,5 +223,39 @@ export async function DELETE(req: NextRequest) {
   } catch (error) {
     console.error('Error deleting blog:', error);
     return NextResponse.json({ success: false, message: 'Failed to delete blog' }, { status: 500 });
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  try {
+    if (!(await checkAdminAuth())) {
+      return NextResponse.json({ success: false, message: 'Authentication required' }, { status: 401 });
+    }
+    const { id, published, featured } = await req.json();
+    if (!id) {
+      return NextResponse.json({ success: false, message: 'Blog ID is required' }, { status: 400 });
+    }
+    const updated = await prisma.blog.update({
+      where: { id },
+      data: {
+        ...(published !== undefined ? { published: Boolean(published) } : {}),
+        ...(featured !== undefined ? { featured: Boolean(featured) } : {}),
+      },
+    });
+    invalidateBlogCache(updated.slug);
+    try {
+      revalidatePath('/');
+      revalidatePath('/blog');
+      revalidatePath(`/blog/${updated.slug}`);
+    } catch {
+      // ignore
+    }
+    after(async () => {
+      await triggerHostingerDeploy(`blog:patch:${updated.slug}`);
+    });
+    return NextResponse.json({ success: true, message: 'Article status updated successfully!', data: updated });
+  } catch (error) {
+    console.error('Error patching blog:', error);
+    return NextResponse.json({ success: false, message: 'Failed to update status' }, { status: 500 });
   }
 }
