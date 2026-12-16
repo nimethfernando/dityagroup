@@ -199,13 +199,35 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ success: false, message: 'Authentication required' }, { status: 401 });
     }
 
-    const { id } = await req.json();
-    if (!id) {
-      return NextResponse.json({ success: false, message: 'Blog ID is required' }, { status: 400 });
+    const body = await req.json();
+    const id = typeof body?.id === 'string' ? body.id.trim() : '';
+    const slug = typeof body?.slug === 'string' ? body.slug.trim() : '';
+    if (!id && !slug) {
+      return NextResponse.json({ success: false, message: 'Blog ID or slug is required' }, { status: 400 });
+    }
+
+    const existing = await prisma.blog.findFirst({
+      where: id ? (slug ? { OR: [{ id }, { slug }] } : { id }) : { slug },
+    });
+
+    if (!existing) {
+      invalidateBlogCache(slug || undefined);
+      try {
+        revalidatePath('/');
+        revalidatePath('/blog');
+        if (slug) revalidatePath(`/blog/${slug}`);
+      } catch {
+        // ignore
+      }
+      return NextResponse.json({
+        success: true,
+        alreadyDeleted: true,
+        message: 'Article removed.',
+      });
     }
 
     const deleted = await prisma.blog.delete({
-      where: { id },
+      where: { id: existing.id },
     });
 
     invalidateBlogCache(deleted.slug);

@@ -8,6 +8,7 @@ import {
   Send,
   Loader2,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import AdminImageUpload from './AdminImageUpload';
 import type { GeneratedBlogDraft } from '@/lib/aiStorage';
@@ -18,7 +19,9 @@ interface AIBlogEditModalProps {
   onClose: () => void;
   onSaveDraft: (updated: GeneratedBlogDraft) => Promise<void>;
   onPublishBlog: (updated: GeneratedBlogDraft) => Promise<void>;
+  onDeleteBlog?: (draft: GeneratedBlogDraft) => Promise<boolean>;
   publishing: boolean;
+  deleting?: boolean;
 }
 
 const CATEGORIES = [
@@ -39,7 +42,9 @@ export default function AIBlogEditModal({
   onClose,
   onSaveDraft,
   onPublishBlog,
+  onDeleteBlog,
   publishing,
+  deleting = false,
 }: AIBlogEditModalProps) {
   const [title, setTitle] = useState('');
   const [slug, setSlug] = useState('');
@@ -107,6 +112,12 @@ export default function AIBlogEditModal({
   const handlePublish = async () => {
     await onPublishBlog(buildUpdatedDraft());
     onClose();
+  };
+
+  const handleDelete = async () => {
+    if (!onDeleteBlog || !draft) return;
+    const deleted = await onDeleteBlog(buildUpdatedDraft());
+    if (deleted) onClose();
   };
 
   return (
@@ -263,49 +274,69 @@ export default function AIBlogEditModal({
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-gray-200 dark:border-white/10">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2.5 rounded-xl border border-gray-300 dark:border-white/15 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/5 font-bold cursor-pointer"
-            >
-              Cancel
-            </button>
-
-            <button
-              type="submit"
-              disabled={savingDraft || publishing}
-              className="px-4 py-2.5 rounded-xl bg-[#041614] dark:bg-white/10 hover:opacity-90 text-white font-bold inline-flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
-            >
-              {savingDraft ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Save className="w-3.5 h-3.5" />
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-gray-200 dark:border-white/10">
+            <div>
+              {onDeleteBlog && (
+                <button
+                  type="button"
+                  onClick={handleDelete}
+                  disabled={deleting || publishing || savingDraft}
+                  className="px-4 py-2.5 rounded-xl bg-red-50 dark:bg-red-500/15 hover:bg-red-600 text-red-600 dark:text-red-400 hover:text-white border border-red-200 dark:border-red-500/30 font-bold inline-flex items-center space-x-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {deleting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>{deleting ? 'Deleting...' : 'Delete Blog'}</span>
+                </button>
               )}
-              <span>Save Changes to Draft</span>
-            </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={handlePublish}
-              disabled={publishing || savingDraft}
-              className="px-5 py-2.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-bold inline-flex items-center space-x-1.5 shadow-md cursor-pointer disabled:opacity-50"
-            >
-              {publishing ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Send className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {publishing
-                  ? draft.publishedSlug
-                    ? 'Updating...'
-                    : 'Publishing...'
-                  : draft.publishedSlug
-                  ? 'Update Live Blog'
-                  : 'Publish Live to Blog'}
-              </span>
-            </button>
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2.5 rounded-xl border border-gray-300 dark:border-white/15 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/5 font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+
+              <button
+                type="submit"
+                disabled={savingDraft || publishing || deleting}
+                className="px-4 py-2.5 rounded-xl bg-[#041614] dark:bg-white/10 hover:opacity-90 text-white font-bold inline-flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {savingDraft ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span>Save Changes to Draft</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePublish}
+                disabled={publishing || savingDraft || deleting}
+                className="px-5 py-2.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-bold inline-flex items-center space-x-1.5 shadow-md cursor-pointer disabled:opacity-50"
+              >
+                {publishing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {publishing
+                    ? draft.publishedSlug
+                      ? 'Updating...'
+                      : 'Publishing...'
+                    : draft.publishedSlug
+                    ? 'Update Live Blog'
+                    : 'Publish Live to Blog'}
+                </span>
+              </button>
+            </div>
           </div>
         </form>
       </div>

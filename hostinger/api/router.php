@@ -873,11 +873,20 @@ if ($route === 'admin/blogs') {
     if ($method === 'DELETE') {
         $body = read_json_body();
         $id = trim((string)($body['id'] ?? ''));
-        if ($id === '') {
-            json_response(['success' => false, 'message' => 'Blog ID is required'], 400);
+        $slug = trim((string)($body['slug'] ?? ''));
+        if ($id === '' && $slug === '') {
+            json_response(['success' => false, 'message' => 'Blog ID or slug is required'], 400);
         }
-        $stmt = $pdo->prepare('DELETE FROM `Blog` WHERE id = ?');
-        $stmt->execute([$id]);
+        if ($id !== '' && $slug !== '') {
+            $stmt = $pdo->prepare('DELETE FROM `Blog` WHERE id = ? OR slug = ?');
+            $stmt->execute([$id, $slug]);
+        } elseif ($id !== '') {
+            $stmt = $pdo->prepare('DELETE FROM `Blog` WHERE id = ?');
+            $stmt->execute([$id]);
+        } else {
+            $stmt = $pdo->prepare('DELETE FROM `Blog` WHERE slug = ?');
+            $stmt->execute([$slug]);
+        }
         trigger_hostinger_sync(false);
         json_response(['success' => true, 'message' => 'Article deleted successfully']);
     }
@@ -1276,15 +1285,27 @@ if (str_starts_with($route, 'admin/ai/chats/')) {
         if (!empty($body['title']) && is_string($body['title'])) {
             $chat['title'] = mb_substr(trim($body['title']), 0, 100);
         }
-        if (!empty($body['messageId']) && is_array($body['blogDraftPatch'] ?? null)) {
+        if (!empty($body['messageId']) && !empty($body['removeBlogDraft'])) {
+            foreach ($chat['messages'] as &$msg) {
+                if (($msg['id'] ?? '') === $body['messageId']) {
+                    $deletedTitle = (string)($msg['blogDraft']['title'] ?? '');
+                    unset($msg['blogDraft']);
+                    $msg['text'] = $deletedTitle !== ''
+                        ? "Deleted generated article \"{$deletedTitle}\". Enter a new prompt below to generate another version."
+                        : 'Deleted generated article draft.';
+                }
+            }
+            unset($msg);
+        } elseif (!empty($body['messageId']) && is_array($body['blogDraftPatch'] ?? null)) {
             foreach ($chat['messages'] as &$msg) {
                 if (($msg['id'] ?? '') === $body['messageId'] && !empty($msg['blogDraft'])) {
                     $msg['blogDraft'] = array_merge($msg['blogDraft'], $body['blogDraftPatch']);
                 }
             }
+            unset($msg);
         }
         $saved = ai_save_chat_session($chat);
-        json_response(['success' => true, 'data' => $saved]);
+        json_response(['success' => true, 'data' => ['session' => $chat, 'summary' => $saved]]);
     }
     if ($method === 'DELETE') {
         ai_delete_chat_session($chatId);

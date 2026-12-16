@@ -22,6 +22,13 @@ export async function createAdminSession(email: string) {
     path: '/',
     maxAge: 60 * 60 * 24, // 1 day
   });
+  cookieStore.set('ditya_admin_ui', '1', {
+    httpOnly: false,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 60 * 60 * 24,
+  });
 
   return token;
 }
@@ -29,6 +36,7 @@ export async function createAdminSession(email: string) {
 export async function clearAdminSession() {
   const cookieStore = await cookies();
   cookieStore.delete(ADMIN_COOKIE_NAME);
+  cookieStore.delete('ditya_admin_ui');
 }
 
 export async function verifyAdminToken(token: string) {

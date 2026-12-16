@@ -330,6 +330,13 @@ function set_admin_session_cookie(string $email): void {
         'httponly' => true,
         'samesite' => 'Lax',
     ]);
+    setcookie('ditya_admin_ui', '1', [
+        'expires' => time() + 86400,
+        'path' => '/',
+        'secure' => $isHttps,
+        'httponly' => false,
+        'samesite' => 'Lax',
+    ]);
 }
 
 function clear_admin_session_cookie(): void {
@@ -340,6 +347,13 @@ function clear_admin_session_cookie(): void {
         'path' => '/',
         'secure' => $isHttps,
         'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+    setcookie('ditya_admin_ui', '', [
+        'expires' => time() - 3600,
+        'path' => '/',
+        'secure' => $isHttps,
+        'httponly' => false,
         'samesite' => 'Lax',
     ]);
 }

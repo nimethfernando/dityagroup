@@ -14,6 +14,7 @@ import {
   Calendar,
   User,
   Wand2,
+  Trash2,
 } from 'lucide-react';
 import AdminImageUpload from '@/components/admin/AdminImageUpload';
 import BlogArticleBody from '@/components/blog/BlogArticleBody';
@@ -46,6 +47,7 @@ interface BlogEditorPreviewModalProps {
   allCategories: string[];
   onClose: () => void;
   onSaved: (message: string, savedItem?: AdminBlogItem) => void;
+  onDeleted?: (message: string) => void;
   onError: (message: string) => void;
 }
 
@@ -57,10 +59,12 @@ export default function BlogEditorPreviewModal({
   allCategories,
   onClose,
   onSaved,
+  onDeleted,
   onError,
 }: BlogEditorPreviewModalProps) {
   const [activeTab, setActiveTab] = useState<'edit' | 'preview'>(initialTab);
   const [submitting, setSubmitting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [generatingImg, setGeneratingImg] = useState(false);
 
   const [title, setTitle] = useState('');
@@ -207,6 +211,35 @@ export default function BlogEditorPreviewModal({
       onError('Network error while saving article.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleDeleteArticle = async () => {
+    if (!draft.id && !(mode === 'edit' && draft.slug)) return;
+    if (!confirm(`Are you sure you want to permanently delete "${title || draft.title}"?`)) {
+      return;
+    }
+    setDeleting(true);
+    try {
+      const res = await fetch('/api/admin/blogs', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: draft.id || undefined,
+          slug: draft.slug || undefined,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        (onDeleted || onSaved)(`Deleted "${title || draft.title}".`);
+        onClose();
+      } else {
+        onError(json?.message || 'Failed to delete article.');
+      }
+    } catch {
+      onError('Network error while deleting article.');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -571,13 +604,30 @@ export default function BlogEditorPreviewModal({
 
         {/* Sticky Modal Footer */}
         <div className="px-5 py-3.5 border-t border-gray-100 bg-gray-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-xs font-semibold text-gray-600 hover:text-gray-900 cursor-pointer"
-          >
-            Cancel
-          </button>
+          <div className="flex items-center gap-2">
+            {(draft.id || (mode === 'edit' && draft.slug)) && (
+              <button
+                type="button"
+                disabled={deleting || submitting}
+                onClick={handleDeleteArticle}
+                className="px-3.5 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-600 text-red-600 hover:text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {deleting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                <span>{deleting ? 'Deleting...' : 'Delete Blog'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-semibold text-gray-600 hover:text-gray-900 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
             <button

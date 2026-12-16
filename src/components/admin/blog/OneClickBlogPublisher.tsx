@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   Upload,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react';
 import AdminImageUpload from '@/components/admin/AdminImageUpload';
 import {
@@ -23,6 +24,7 @@ import type { BlogDraftSeed } from './BlogEditorPreviewModal';
 interface OneClickBlogPublisherProps {
   allCategories: string[];
   onPublished: (message: string) => void;
+  onDeleted?: (message: string) => void;
   onOpenPreviewModal: (draft: BlogDraftSeed) => void;
   onError: (message: string) => void;
 }
@@ -54,6 +56,7 @@ const PROGRESS_STEPS = [
 export default function OneClickBlogPublisher({
   allCategories,
   onPublished,
+  onDeleted,
   onOpenPreviewModal,
   onError,
 }: OneClickBlogPublisherProps) {
@@ -65,6 +68,7 @@ export default function OneClickBlogPublisher({
   const [skipAiImage, setSkipAiImage] = useState(false);
 
   const [runningMode, setRunningMode] = useState<'publish' | 'preview' | null>(null);
+  const [deletingLast, setDeletingLast] = useState(false);
   const [progressStep, setProgressStep] = useState(0);
   const [lastResult, setLastResult] = useState<OneClickResult | null>(null);
 
@@ -140,6 +144,34 @@ export default function OneClickBlogPublisher({
       onError('Network error while running 1-Click Publisher.');
     } finally {
       setRunningMode(null);
+    }
+  };
+
+  const handleDeleteLastGenerated = async () => {
+    if (!lastResult) return;
+    if (!confirm(`Delete "${lastResult.title}" permanently from the website?`)) return;
+    setDeletingLast(true);
+    try {
+      const res = await fetch('/api/admin/blogs', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: lastResult.id || undefined,
+          slug: lastResult.slug || undefined,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        const deletedTitle = lastResult.title;
+        setLastResult(null);
+        (onDeleted || onPublished)(`Deleted "${deletedTitle}" from your blog.`);
+      } else {
+        onError(json?.message || 'Failed to delete generated blog.');
+      }
+    } catch {
+      onError('Network error while deleting generated blog.');
+    } finally {
+      setDeletingLast(false);
     }
   };
 
@@ -400,6 +432,19 @@ export default function OneClickBlogPublisher({
                   className="text-xs font-bold text-[#041614] hover:underline cursor-pointer"
                 >
                   Open in Editor / Preview
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingLast}
+                  onClick={handleDeleteLastGenerated}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-600 text-red-600 hover:text-white border border-red-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {deletingLast ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3 h-3" />
+                  )}
+                  <span>Delete Blog</span>
                 </button>
               </div>
             </div>

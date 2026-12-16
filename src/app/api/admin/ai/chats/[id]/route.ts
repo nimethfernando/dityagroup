@@ -69,7 +69,16 @@ export async function PATCH(
       chat.title = body.title.trim().slice(0, 100);
     }
 
-    if (body.messageId && body.blogDraftPatch && typeof body.blogDraftPatch === 'object') {
+    if (body.messageId && body.removeBlogDraft) {
+      const targetMsg = chat.messages.find((m) => m.id === body.messageId);
+      if (targetMsg) {
+        const deletedTitle = targetMsg.blogDraft?.title;
+        delete targetMsg.blogDraft;
+        targetMsg.text = deletedTitle
+          ? `Deleted generated article "${deletedTitle}". Enter a new prompt below to generate another version.`
+          : 'Deleted generated article draft.';
+      }
+    } else if (body.messageId && body.blogDraftPatch && typeof body.blogDraftPatch === 'object') {
       const targetMsg = chat.messages.find((m) => m.id === body.messageId);
       if (targetMsg && targetMsg.blogDraft) {
         targetMsg.blogDraft = {

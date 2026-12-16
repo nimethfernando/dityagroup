@@ -3,6 +3,7 @@
 import React from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
   Clock,
@@ -15,6 +16,9 @@ import {
   Tag,
   Sparkles,
   Star,
+  Trash2,
+  Loader2,
+  Edit3,
 } from 'lucide-react';
 import { useConsultation } from '@/contexts/ConsultationContext';
 import SafeImage from '@/components/SafeImage';
@@ -53,9 +57,59 @@ export default function BlogPostClient({
   recentPosts: initialRecentPosts,
   categories,
 }: BlogPostClientProps) {
+  const router = useRouter();
   const { openModal } = useConsultation();
   const [post, setPost] = React.useState<SinglePostData>(initialPost);
   const [recentPosts, setRecentPosts] = React.useState<SidebarRecentPost[]>(initialRecentPosts);
+  const [isAdminUi, setIsAdminUi] = React.useState(false);
+  const [deletingPost, setDeletingPost] = React.useState(false);
+
+  React.useEffect(() => {
+    setIsAdminUi(
+      typeof document !== 'undefined' && document.cookie.includes('ditya_admin_ui=1')
+    );
+  }, []);
+
+  const resolveCurrentSlug = () => {
+    if (typeof window !== 'undefined') {
+      const m = window.location.pathname.match(/^\/blog\/([^/]+)\/?$/);
+      if (m?.[1]) return decodeURIComponent(m[1]);
+    }
+    return slug || '';
+  };
+
+  const handleAdminDeleteCurrentPost = async () => {
+    const targetSlug = resolveCurrentSlug();
+    if (!targetSlug) return;
+    if (!confirm(`Permanently delete "${post.title}" from the blog?`)) return;
+    setDeletingPost(true);
+    try {
+      const res = await fetch('/api/admin/blogs', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slug: targetSlug }),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.status === 401) {
+        if (typeof document !== 'undefined') {
+          document.cookie = 'ditya_admin_ui=; path=/; max-age=0; SameSite=Lax';
+        }
+        setIsAdminUi(false);
+        alert('Please sign in at /admin/login to delete articles.');
+        return;
+      }
+      if (res.ok && json?.success) {
+        router.push('/blog');
+        router.refresh();
+      } else {
+        alert(json?.message || 'Failed to delete article.');
+      }
+    } catch {
+      alert('Network error while deleting article.');
+    } finally {
+      setDeletingPost(false);
+    }
+  };
 
   React.useEffect(() => {
     setPost(initialPost);
@@ -120,6 +174,31 @@ export default function BlogPostClient({
                   <Star className="w-3.5 h-3.5 fill-[#041614]" />
                   <span>Featured</span>
                 </span>
+              )}
+              {isAdminUi && (
+                <>
+                  <Link
+                    href="/admin/blogs"
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-white bg-white/15 hover:bg-white/25 border border-white/20 px-3 py-1.5 rounded-full transition-colors"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    <span>Manage Blogs</span>
+                  </Link>
+                  <button
+                    type="button"
+                    disabled={deletingPost}
+                    onClick={handleAdminDeleteCurrentPost}
+                    className="inline-flex items-center gap-1 text-[11px] font-extrabold text-white bg-red-600/90 hover:bg-red-700 border border-red-400/40 px-3.5 py-1.5 rounded-full shadow-md transition-colors cursor-pointer disabled:opacity-50"
+                    title="Delete this article permanently"
+                  >
+                    {deletingPost ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-3 h-3" />
+                    )}
+                    <span>{deletingPost ? 'Deleting...' : 'Delete Blog'}</span>
+                  </button>
+                </>
               )}
             </div>
           </div>

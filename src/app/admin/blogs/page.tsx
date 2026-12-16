@@ -493,12 +493,12 @@ export default function AdminBlogsPage() {
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-[#041614] text-white text-[11px] uppercase tracking-wider font-bold">
-                        <th className="py-3.5 px-4 w-16">Cover</th>
-                        <th className="py-3.5 px-4">Article &amp; Category</th>
-                        <th className="py-3.5 px-4">Visibility &amp; Pin</th>
-                        <th className="py-3.5 px-4">URL Slug</th>
-                        <th className="py-3.5 px-4">Read / Date</th>
-                        <th className="py-3.5 px-4 text-right">Actions</th>
+                        <th className="py-3.5 px-3 w-16">Cover</th>
+                        <th className="py-3.5 px-3">Article &amp; Category</th>
+                        <th className="py-3.5 px-3">Status &amp; Pin</th>
+                        <th className="py-3.5 px-3 hidden xl:table-cell">URL Slug</th>
+                        <th className="py-3.5 px-3">Read / Date</th>
+                        <th className="py-3.5 px-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100 text-xs text-gray-700">
@@ -583,11 +583,11 @@ export default function AdminBlogsPage() {
                             </div>
                           </td>
 
-                          <td className="py-3.5 px-4 font-mono text-gray-500 text-[11px] max-w-[180px] truncate">
+                          <td className="py-3.5 px-3 font-mono text-gray-500 text-[11px] max-w-[140px] truncate hidden xl:table-cell">
                             /blog/{b.slug}
                           </td>
 
-                          <td className="py-3.5 px-4 text-gray-500 whitespace-nowrap">
+                          <td className="py-3.5 px-3 text-gray-500 whitespace-nowrap">
                             <div>{b.readTime}</div>
                             <div className="text-[11px] text-gray-400">
                               {new Date(b.createdAt).toLocaleDateString('en-US', {
@@ -598,7 +598,7 @@ export default function AdminBlogsPage() {
                             </div>
                           </td>
 
-                          <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
+                          <td className="py-3.5 px-3 text-right whitespace-nowrap space-x-1.5">
                             <button
                               type="button"
                               onClick={() => openEditModal(b, 'preview')}
@@ -632,7 +632,7 @@ export default function AdminBlogsPage() {
                               type="button"
                               onClick={() => handleDelete(b.id)}
                               disabled={deletingId === b.id}
-                              className="inline-flex items-center p-1.5 bg-red-50 hover:bg-red-600 text-red-600 hover:text-white rounded transition-colors cursor-pointer disabled:opacity-50 border border-red-200"
+                              className="inline-flex items-center space-x-1 px-2.5 py-1.5 bg-red-50 hover:bg-red-600 text-red-600 hover:text-white rounded text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 border border-red-200"
                               title="Delete article"
                             >
                               {deletingId === b.id ? (
@@ -640,6 +640,7 @@ export default function AdminBlogsPage() {
                               ) : (
                                 <Trash2 className="w-3.5 h-3.5" />
                               )}
+                              <span>Delete</span>
                             </button>
                           </td>
                         </tr>
@@ -657,6 +658,10 @@ export default function AdminBlogsPage() {
           <OneClickBlogPublisher
             allCategories={allCategories}
             onPublished={(msg) => {
+              showSuccess(msg);
+              fetchBlogs();
+            }}
+            onDeleted={(msg) => {
               showSuccess(msg);
               fetchBlogs();
             }}
@@ -700,6 +705,10 @@ export default function AdminBlogsPage() {
         allCategories={allCategories}
         onClose={() => setModalOpen(false)}
         onSaved={(msg) => {
+          showSuccess(msg);
+          fetchBlogs();
+        }}
+        onDeleted={(msg) => {
           showSuccess(msg);
           fetchBlogs();
         }}

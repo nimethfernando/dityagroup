@@ -212,6 +212,7 @@ export default function AdminAIStudioPage() {
   const [generatingCoverForMsgId, setGeneratingCoverForMsgId] = useState<string | null>(null);
   const [uploadingCoverForMsgId, setUploadingCoverForMsgId] = useState<string | null>(null);
   const [publishingMsgId, setPublishingMsgId] = useState<string | null>(null);
+  const [deletingBlogMsgId, setDeletingBlogMsgId] = useState<string | null>(null);
   const [uploadTargetMsg, setUploadTargetMsg] = useState<{
     sessionId: string;
     messageId: string;
@@ -773,6 +774,83 @@ export default function AdminAIStudioPage() {
     }
   };
 
+  const handleDeleteGeneratedBlog = async (
+    messageId: string,
+    draft: GeneratedBlogDraft
+  ): Promise<boolean> => {
+    const isLive = Boolean(draft.publishedBlogId || draft.publishedSlug);
+    const confirmMsg = isLive
+      ? `Permanently delete "${draft.title}" from the live website Blog page and remove it from this studio session?`
+      : `Delete this generated blog draft "${draft.title}"?`;
+
+    if (!confirm(confirmMsg)) return false;
+
+    setDeletingBlogMsgId(messageId);
+    try {
+      if (isLive) {
+        const delRes = await fetch('/api/admin/blogs', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: draft.publishedBlogId || undefined,
+            slug: draft.publishedSlug || draft.slug || undefined,
+          }),
+        });
+        const delJson = await delRes.json().catch(() => null);
+        if (!delRes.ok || !delJson?.success) {
+          showToast('error', delJson?.message || 'Failed to delete published blog article.');
+          return false;
+        }
+      }
+
+      if (activeSession) {
+        const patchRes = await fetch(`/api/admin/ai/chats/${activeSession.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messageId,
+            removeBlogDraft: true,
+          }),
+        });
+        const patchJson = await patchRes.json().catch(() => null);
+        if (patchRes.ok && patchJson?.success && patchJson?.data?.session) {
+          setActiveSession(patchJson.data.session);
+          if (patchJson.data.summary) upsertSessionSummary(patchJson.data.summary);
+        } else {
+          setActiveSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  messages: prev.messages.map((m) =>
+                    m.id === messageId
+                      ? {
+                          ...m,
+                          blogDraft: undefined,
+                          text: `Deleted generated article "${draft.title}".`,
+                        }
+                      : m
+                  ),
+                }
+              : null
+          );
+        }
+      }
+
+      showToast(
+        'success',
+        isLive
+          ? `Deleted "${draft.title}" from live website and AI Studio.`
+          : `Deleted generated blog draft "${draft.title}".`
+      );
+      return true;
+    } catch {
+      showToast('error', 'Network error while deleting blog article.');
+      return false;
+    } finally {
+      setDeletingBlogMsgId(null);
+    }
+  };
+
   const handleDownloadImage = (imageUrl: string, title = 'ditya-ai-image') => {
     const a = document.createElement('a');
     a.href = imageUrl;
@@ -785,6 +863,14 @@ export default function AdminAIStudioPage() {
   const hasBlogDraftInSession = Boolean(
     activeSession?.messages?.some((m) => Boolean(m.blogDraft))
   );
+
+  const latestBlogMessage = React.useMemo(() => {
+    const msgs = activeSession?.messages || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].blogDraft) return msgs[i];
+    }
+    return null;
+  }, [activeSession]);
 
   const filteredSessions = sessions.filter((s) => {
     if (!historySearch.trim()) return true;
@@ -1248,6 +1334,25 @@ export default function AdminAIStudioPage() {
                                       </span>
                                     )}
                                   </div>
+
+                                  {/* Quick Top-Right Delete Blog Action */}
+                                  <button
+                                    type="button"
+                                    disabled={deletingBlogMsgId === msg.id}
+                                    onClick={() =>
+                                      msg.blogDraft &&
+                                      handleDeleteGeneratedBlog(msg.id, msg.blogDraft)
+                                    }
+                                    className="absolute top-3.5 right-3.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-red-600/90 hover:bg-red-700 text-white shadow-md inline-flex items-center space-x-1 cursor-pointer disabled:opacity-50 transition-colors"
+                                    title="Delete this generated blog"
+                                  >
+                                    {deletingBlogMsgId === msg.id ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Trash2 className="w-3 h-3" />
+                                    )}
+                                    <span>Delete Blog</span>
+                                  </button>
                                 </div>
 
                                 {/* Draft Body Preview */}
@@ -1378,8 +1483,25 @@ export default function AdminAIStudioPage() {
                                       </button>
                                     </div>
 
-                                    {msg.blogDraft.publishedSlug ? (
-                                      <div className="flex items-center space-x-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <button
+                                        type="button"
+                                        disabled={deletingBlogMsgId === msg.id || publishingMsgId === msg.id}
+                                        onClick={() =>
+                                          msg.blogDraft &&
+                                          handleDeleteGeneratedBlog(msg.id, msg.blogDraft)
+                                        }
+                                        className="px-3 py-2 rounded-xl bg-red-50 dark:bg-red-500/15 hover:bg-red-600 text-red-600 dark:text-red-400 hover:text-white border border-red-200 dark:border-red-500/30 text-xs font-bold inline-flex items-center space-x-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                                      >
+                                        {deletingBlogMsgId === msg.id ? (
+                                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                        ) : (
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        )}
+                                        <span>Delete Blog</span>
+                                      </button>
+
+                                      {msg.blogDraft.publishedSlug ? (
                                         <Link
                                           href={`/blog/${msg.blogDraft.publishedSlug}`}
                                           target="_blank"
@@ -1388,30 +1510,30 @@ export default function AdminAIStudioPage() {
                                           <span>View Live Blog</span>
                                           <ExternalLink className="w-3.5 h-3.5" />
                                         </Link>
-                                      </div>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        disabled={publishingMsgId === msg.id}
-                                        onClick={() =>
-                                          msg.blogDraft &&
-                                          handlePublishBlog(msg.id, msg.blogDraft)
-                                        }
-                                        className="px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold inline-flex items-center space-x-1.5 shadow-md shadow-emerald-600/20 transition-all cursor-pointer disabled:opacity-50"
-                                      >
-                                        {publishingMsgId === msg.id ? (
-                                          <>
-                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                            <span>Publishing...</span>
-                                          </>
-                                        ) : (
-                                          <>
-                                            <Send className="w-3.5 h-3.5" />
-                                            <span>Publish to Blog Page</span>
-                                          </>
-                                        )}
-                                      </button>
-                                    )}
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          disabled={publishingMsgId === msg.id}
+                                          onClick={() =>
+                                            msg.blogDraft &&
+                                            handlePublishBlog(msg.id, msg.blogDraft)
+                                          }
+                                          className="px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold inline-flex items-center space-x-1.5 shadow-md shadow-emerald-600/20 transition-all cursor-pointer disabled:opacity-50"
+                                        >
+                                          {publishingMsgId === msg.id ? (
+                                            <>
+                                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                              <span>Publishing...</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Send className="w-3.5 h-3.5" />
+                                              <span>Publish to Blog Page</span>
+                                            </>
+                                          )}
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
                                 </div>
                               </div>
@@ -1568,6 +1690,38 @@ export default function AdminAIStudioPage() {
                     <MessageSquare className="w-3.5 h-3.5" />
                     <span>AI Chat</span>
                   </button>
+
+                  {latestBlogMessage?.blogDraft ? (
+                    <button
+                      type="button"
+                      disabled={deletingBlogMsgId === latestBlogMessage.id}
+                      onClick={() =>
+                        latestBlogMessage.blogDraft &&
+                        handleDeleteGeneratedBlog(
+                          latestBlogMessage.id,
+                          latestBlogMessage.blogDraft
+                        )
+                      }
+                      className="ml-1 px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center space-x-1.5 bg-red-50 dark:bg-red-500/15 hover:bg-red-600 text-red-600 dark:text-red-400 hover:text-white transition-all cursor-pointer disabled:opacity-50"
+                      title="Delete the latest generated blog in this chat"
+                    >
+                      {deletingBlogMsgId === latestBlogMessage.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>Delete Blog</span>
+                    </button>
+                  ) : (
+                    <Link
+                      href="/admin/blogs"
+                      className="ml-1 px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center space-x-1.5 text-red-600 dark:text-red-400 hover:bg-red-500/15 transition-all"
+                      title="Manage or delete published blogs"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Blogs</span>
+                    </Link>
+                  )}
                 </div>
 
                 {/* Mode-Specific Options */}
@@ -1736,7 +1890,14 @@ export default function AdminAIStudioPage() {
             await handlePublishBlog(editingTarget.messageId, updated);
           }
         }}
+        onDeleteBlog={async (draft) => {
+          if (editingTarget) {
+            return handleDeleteGeneratedBlog(editingTarget.messageId, draft);
+          }
+          return false;
+        }}
         publishing={Boolean(publishingMsgId)}
+        deleting={Boolean(deletingBlogMsgId)}
       />
 
       {/* Full-Screen Image Lightbox */}

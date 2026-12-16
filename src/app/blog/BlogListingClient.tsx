@@ -15,6 +15,8 @@ import {
   Search,
   BookOpen,
   Star,
+  Trash2,
+  Loader2,
 } from 'lucide-react';
 import { useConsultation } from '@/contexts/ConsultationContext';
 import SafeImage from '@/components/SafeImage';
@@ -41,6 +43,44 @@ export default function BlogListingClient({ initialPosts }: BlogListingClientPro
   const [posts, setPosts] = useState<BlogPostItem[]>(initialPosts);
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [isAdminUi, setIsAdminUi] = useState(false);
+  const [deletingSlug, setDeletingSlug] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    setIsAdminUi(
+      typeof document !== 'undefined' && document.cookie.includes('ditya_admin_ui=1')
+    );
+  }, []);
+
+  const handleAdminDelete = async (post: BlogPostItem) => {
+    if (!confirm(`Permanently delete "${post.title}" from the blog?`)) return;
+    setDeletingSlug(post.slug);
+    try {
+      const res = await fetch('/api/admin/blogs', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: post.id, slug: post.slug }),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.status === 401) {
+        if (typeof document !== 'undefined') {
+          document.cookie = 'ditya_admin_ui=; path=/; max-age=0; SameSite=Lax';
+        }
+        setIsAdminUi(false);
+        alert('Please sign in again at /admin/login to delete articles.');
+        return;
+      }
+      if (res.ok && json?.success) {
+        setPosts((prev) => prev.filter((p) => p.slug !== post.slug));
+      } else {
+        alert(json?.message || 'Failed to delete article.');
+      }
+    } catch {
+      alert('Network error while deleting article.');
+    } finally {
+      setDeletingSlug(null);
+    }
+  };
 
   // On static Hostinger export, hydrate freshly published blogs immediately via PHP /api/blogs
   React.useEffect(() => {
@@ -247,7 +287,7 @@ export default function BlogListingClient({ initialPosts }: BlogListingClientPro
                     </div>
 
                     {/* Footer */}
-                    <div className="px-6 pb-5 pt-3 border-t border-gray-100 dark:border-white/10 flex items-center justify-between">
+                    <div className="px-6 pb-5 pt-3 border-t border-gray-100 dark:border-white/10 flex items-center justify-between gap-2">
                       <Link
                         href={`/blog/${post.slug}`}
                         prefetch={true}
@@ -256,6 +296,23 @@ export default function BlogListingClient({ initialPosts }: BlogListingClientPro
                         <span>Read Article</span>
                         <ArrowRight className="w-3.5 h-3.5 group-hover/link:translate-x-1 transition-transform" />
                       </Link>
+
+                      {isAdminUi && (
+                        <button
+                          type="button"
+                          disabled={deletingSlug === post.slug}
+                          onClick={() => handleAdminDelete(post)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-500/15 hover:bg-red-600 text-red-600 dark:text-red-400 hover:text-white border border-red-200 dark:border-red-500/30 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                          title="Delete this article permanently"
+                        >
+                          {deletingSlug === post.slug ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3 h-3" />
+                          )}
+                          <span>Delete</span>
+                        </button>
+                      )}
                     </div>
                   </article>
                 ))}

@@ -28,10 +28,16 @@ export default function AdminHeader() {
     let active = true;
     fetch('/api/admin/profile', { cache: 'no-store' })
       .then((res) => {
-        if (active && res.status === 401) {
+        if (!active) return;
+        if (res.status === 401) {
+          if (typeof document !== 'undefined') {
+            document.cookie = 'ditya_admin_ui=; path=/; max-age=0; SameSite=Lax';
+          }
           const target =
             typeof window !== 'undefined' ? window.location.pathname : '/admin/inquiries';
           router.replace(`/admin/login?redirect=${encodeURIComponent(target)}`);
+        } else if (res.ok && typeof document !== 'undefined') {
+          document.cookie = 'ditya_admin_ui=1; path=/; max-age=86400; SameSite=Lax';
         }
       })
       .catch(() => {
@@ -44,6 +50,9 @@ export default function AdminHeader() {
 
   const handleLogout = async () => {
     await fetch('/api/admin/logout', { method: 'POST' });
+    if (typeof document !== 'undefined') {
+      document.cookie = 'ditya_admin_ui=; path=/; max-age=0; SameSite=Lax';
+    }
     router.push('/admin/login');
   };
 
