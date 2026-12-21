@@ -2,14 +2,67 @@ name: Scheduled AI Blog Auto-Publisher
 
 on:
   schedule:
-    - cron: '0 * * * *'
+    - cron: '23 * * * *'
   workflow_dispatch:
 
 jobs:
   trigger-blog-scheduler:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Run due scheduled AI blog posts on Hostinger
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          curl -fsSL -X POST "https://www.dityagroup.com/api/cron/publish-scheduled" \
-            -H "Accept: application/json"
+          set +e
+          ENDPOINTS=(
+            "https://dityagroup.com/api/cron/publish-scheduled"
+            "https://www.dityagroup.com/api/cron/publish-scheduled"
+          )
+
+          LAST_CODE="000"
+          LAST_EXIT=0
+
+          for URL in "${ENDPOINTS[@]}"; do
+            echo "Calling $URL ..."
+            OUT=$(curl -4 -sS -L \
+              --connect-timeout 15 \
+              --max-time 60 \
+              --retry 2 \
+              --retry-delay 5 \
+              --retry-all-errors \
+              -A "Mozilla/5.0 (compatible; DityaBlogScheduler/1.0; +https://dityagroup.com)" \
+              -H "Accept: application/json" \
+              -w "\nHTTP_STATUS:%{http_code}" \
+              -X POST "$URL" 2>&1)
+            RC=$?
+            HTTP_CODE=$(printf '%s\n' "$OUT" | awk -F: '/^HTTP_STATUS:/{print $2}' | tail -n1)
+            BODY=$(printf '%s\n' "$OUT" | grep -v '^HTTP_STATUS:')
+
+            echo "$BODY"
+            echo "curl exit=$RC http_status=${HTTP_CODE:-000}"
+
+            if [ "$RC" -eq 0 ] && [ "${HTTP_CODE:-0}" -ge 200 ] && [ "${HTTP_CODE:-0}" -lt 300 ]; then
+              echo "Scheduler endpoint succeeded cleanly."
+              exit 0
+            fi
+
+            LAST_CODE="${HTTP_CODE:-000}"
+            LAST_EXIT=$RC
+          done
+
+          # If Hostinger answered with an HTTP 4xx/5xx error, fail loudly
+          if [ "${LAST_CODE}" != "000" ] && [ "${LAST_CODE:-0}" -ge 400 ]; then
+            echo "::error::Server returned HTTP $LAST_CODE from /api/cron/publish-scheduled"
+            exit 1
+          fi
+
+          # If GitHub's Azure IP was temporarily dropped before connecting on a scheduled tick,
+          # emit a warning instead of a false alarm (Hostinger /api/blogs + local cron still run).
+          if [ "$EVENT_NAME" = "schedule" ] && [ "$LAST_CODE" = "000" ]; then
+            echo "::warning::Transient network timeout connecting to Hostinger (curl exit $LAST_EXIT). Next hourly tick or Hostinger local cron will process due posts."
+            exit 0
+          fi
+
+          echo "::error::Failed to reach Hostinger scheduler endpoint (curl exit $LAST_EXIT, HTTP $LAST_CODE)."
+          exit 1

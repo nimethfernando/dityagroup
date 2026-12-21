@@ -342,11 +342,19 @@ export default function BlogSchedulerPanel({
             </div>
           </div>
 
-          <div className="pt-3 border-t border-gray-100 text-[11px] text-gray-500 space-y-1">
-            <p className="font-bold text-gray-700">24/7 Hands-Free Cron Endpoint:</p>
-            <code className="block px-2.5 py-1.5 rounded-lg bg-gray-100 text-[#041614] font-mono text-[10px] break-all">
-              https://www.dityagroup.com/api/cron/publish-scheduled
-            </code>
+          <div className="pt-3 border-t border-gray-100 text-[11px] text-gray-500 space-y-2">
+            <div>
+              <p className="font-bold text-gray-700">24/7 Hands-Free Cron Endpoint:</p>
+              <code className="block px-2.5 py-1.5 rounded-lg bg-gray-100 text-[#041614] font-mono text-[10px] break-all mt-1">
+                https://dityagroup.com/api/cron/publish-scheduled
+              </code>
+            </div>
+            <div>
+              <p className="font-bold text-gray-700">Recommended Hostinger hPanel Cron Command (Custom):</p>
+              <code className="block px-2.5 py-1.5 rounded-lg bg-gray-100 text-[#041614] font-mono text-[10px] break-all mt-1">
+                /usr/bin/curl -sS -m 45 -X POST &quot;https://dityagroup.com/api/cron/publish-scheduled&quot; &gt; /dev/null 2&gt;&amp;1
+              </code>
+            </div>
           </div>
         </div>
       </div>
