@@ -15,6 +15,8 @@ const AI_CHAT_INDEX_SLUG = 'admin_ai_chat_index';
 const AI_CHAT_PREFIX = 'admin_ai_chat_';
 const AI_IMAGE_PREFIX = 'admin_ai_img_';
 const BLOG_SCHEDULER_SLUG = 'admin_blog_scheduler';
+const AI_INTEGRATIONS_SLUG = 'admin_ai_integrations';
+const BLOG_EXT_PREFIX = 'blog_ext_';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 const GEMINI_TEXT_FALLBACKS = [
@@ -460,7 +462,22 @@ function extract_clean_blog_subject(string $rawInput): string {
     return strtoupper(substr($base, 0, 1)) . substr($base, 1);
 }
 
-function build_themed_svg_cover_data_url(string $title, string $category = 'Ditya Group'): string {
+function interpolate_blog_tokens(string $text, array $tokens = []): string {
+    if ($text === '' || empty($tokens)) return $text;
+    $norm = [];
+    foreach ($tokens as $k => $v) {
+        $ck = strtolower(trim((string)$k));
+        if ($ck !== '' && $v !== null && $v !== '') {
+            $norm[$ck] = (string)$v;
+        }
+    }
+    return (string)preg_replace_callback('/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/', function ($m) use ($norm) {
+        $key = strtolower(trim((string)$m[1]));
+        return array_key_exists($key, $norm) ? $norm[$key] : $m[0];
+    }, $text);
+}
+
+function build_themed_svg_raw(string $title, string $category = 'Ditya Group', string $sentiment = 'executive'): string {
     $safeCat = htmlspecialchars(strtoupper(mb_substr(trim($category ?: 'Ditya Group Editorial'), 0, 34)), ENT_XML1 | ENT_QUOTES, 'UTF-8');
     $words = preg_split('/\s+/', trim($title ?: 'Ditya Group Insights')) ?: ['Ditya', 'Group'];
     $lines = [];
@@ -485,17 +502,28 @@ function build_themed_svg_cover_data_url(string $title, string $category = 'Dity
         $tspans .= "<tspan x=\"84\" dy=\"{$dy}\">{$safeLine}</tspan>";
     }
     $badgeW = max(180, mb_strlen($safeCat) * 12 + 44);
-    $svg = <<<SVG
+
+    if ($sentiment === 'bullish') {
+        $bg0 = '#02120E'; $bg1 = '#052E22'; $bg2 = '#094433'; $glow = '#10B981'; $accent = '#34D399'; $pill = '#059669';
+    } elseif ($sentiment === 'bearish') {
+        $bg0 = '#16070A'; $bg1 = '#280D12'; $bg2 = '#3B151B'; $glow = '#F43F5E'; $accent = '#FDA4AF'; $pill = '#E11D48';
+    } elseif ($sentiment === 'neutral') {
+        $bg0 = '#081018'; $bg1 = '#0F1F2E'; $bg2 = '#162C3D'; $glow = '#F59E0B'; $accent = '#FCD34D'; $pill = '#D97706';
+    } else {
+        $bg0 = '#020D0C'; $bg1 = '#041E1A'; $bg2 = '#0A2E28'; $glow = '#10B981'; $accent = '#34D399'; $pill = '#059669';
+    }
+
+    return <<<SVG
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#020D0C"/>
-      <stop offset="55%" stop-color="#041E1A"/>
-      <stop offset="100%" stop-color="#0A2E28"/>
+      <stop offset="0%" stop-color="{$bg0}"/>
+      <stop offset="55%" stop-color="{$bg1}"/>
+      <stop offset="100%" stop-color="{$bg2}"/>
     </linearGradient>
     <radialGradient id="glow" cx="0.82" cy="0.22" r="0.55">
-      <stop offset="0%" stop-color="#10B981" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#041614" stop-opacity="0"/>
+      <stop offset="0%" stop-color="{$glow}" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="{$bg0}" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#D4AF37"/>
@@ -504,21 +532,24 @@ function build_themed_svg_cover_data_url(string $title, string $category = 'Dity
   </defs>
   <rect width="1200" height="630" fill="url(#bg)"/>
   <rect width="1200" height="630" fill="url(#glow)"/>
-  <g stroke="#10B981" stroke-opacity="0.16" fill="none">
+  <g stroke="{$glow}" stroke-opacity="0.18" fill="none">
     <circle cx="960" cy="240" r="220" stroke-width="1.5"/>
     <circle cx="960" cy="240" r="165" stroke-width="1"/>
     <circle cx="960" cy="240" r="105" stroke-width="1" stroke="#D4AF37" stroke-opacity="0.3"/>
     <polygon points="960,80 1100,320 820,320" stroke-width="1" stroke="#D4AF37" stroke-opacity="0.22"/>
     <polygon points="960,400 1100,160 820,160" stroke-width="1" stroke-opacity="0.18"/>
   </g>
-  <rect x="84" y="96" width="{$badgeW}" height="38" rx="19" fill="#059669" fill-opacity="0.24" stroke="#10B981" stroke-opacity="0.5"/>
-  <text x="106" y="121" fill="#34D399" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="700" letter-spacing="2">{$safeCat}</text>
+  <rect x="84" y="96" width="{$badgeW}" height="38" rx="19" fill="{$pill}" fill-opacity="0.24" stroke="{$glow}" stroke-opacity="0.55"/>
+  <text x="106" y="121" fill="{$accent}" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="700" letter-spacing="2">{$safeCat}</text>
   <text x="84" y="238" fill="#FFFFFF" font-family="Georgia, Times New Roman, serif" font-size="50" font-weight="700">{$tspans}</text>
   <rect x="84" y="486" width="120" height="4" rx="2" fill="url(#gold)"/>
   <text x="84" y="542" fill="#CBD5E1" font-family="Arial, Helvetica, sans-serif" font-size="22" font-weight="700" letter-spacing="1">DITYA GROUP • EXECUTIVE BRIEFING</text>
 </svg>
 SVG;
-    return 'data:image/svg+xml;base64,' . base64_encode($svg);
+}
+
+function build_themed_svg_cover_data_url(string $title, string $category = 'Ditya Group', string $sentiment = 'executive'): string {
+    return 'data:image/svg+xml;base64,' . base64_encode(build_themed_svg_raw($title, $category, $sentiment));
 }
 
 function normalize_takeaways($rawTakeaways, string $title, string $category): array {
@@ -1093,7 +1124,7 @@ function ai_generate_deterministic_blog(string $rawTopic, string $preferredCateg
     ];
 }
 
-function ai_generate_blog_with_smart_fallback(?array $cfg, string $prompt, array $history = [], ?array $activeDraft = null, array $recentTitles = [], string $preferredCategory = 'Business & Wealth', string $instructions = ''): array {
+function ai_generate_blog_with_smart_fallback(?array $cfg, string $prompt, array $history = [], ?array $activeDraft = null, array $recentTitles = [], string $preferredCategory = 'Business & Wealth', string $instructions = '', array $tokens = [], array $newsContext = []): array {
     $fullPrompt = trim($prompt);
     if (trim($instructions) !== '') {
         $fullPrompt .= "\n\nAdditional style/editorial instructions: " . trim($instructions);
@@ -1101,6 +1132,29 @@ function ai_generate_blog_with_smart_fallback(?array $cfg, string $prompt, array
     if (trim($preferredCategory) !== '') {
         $fullPrompt .= "\nPreferred category: " . trim($preferredCategory);
     }
+    if (!empty($newsContext)) {
+        $fullPrompt .= "\n\nLive market & industry headlines for timely context:\n";
+        foreach (array_slice($newsContext, 0, 4) as $n) {
+            $t = (string)($n['title'] ?? '');
+            $s = (string)($n['source'] ?? '');
+            if ($t !== '') $fullPrompt .= "- {$t} ({$s})\n";
+        }
+    }
+    if (!empty($tokens)) {
+        $tokenKeys = array_map(fn($k) => '{{' . $k . '}}', array_slice(array_keys($tokens), 0, 8));
+        $fullPrompt .= "\nDynamic platform tokens available: " . implode(', ', $tokenKeys);
+    }
+
+    $applyTokens = function (array $d) use ($tokens): array {
+        if (empty($tokens)) return $d;
+        $d['title'] = interpolate_blog_tokens((string)($d['title'] ?? ''), $tokens);
+        $d['excerpt'] = interpolate_blog_tokens((string)($d['excerpt'] ?? ''), $tokens);
+        $d['content'] = interpolate_blog_tokens((string)($d['content'] ?? ''), $tokens);
+        if (!empty($d['takeaways']) && is_array($d['takeaways'])) {
+            $d['takeaways'] = array_map(fn($t) => interpolate_blog_tokens((string)$t, $tokens), $d['takeaways']);
+        }
+        return $d;
+    };
 
     if ($cfg && !empty($cfg['encryptedApiKey'])) {
         $primaryKey = decrypt_secret((string)$cfg['encryptedApiKey']);
@@ -1109,7 +1163,7 @@ function ai_generate_blog_with_smart_fallback(?array $cfg, string $prompt, array
                 $res = ai_generate_text_or_blog($cfg, $primaryKey, 'blog', $fullPrompt, $history, $activeDraft, '', $recentTitles);
                 if (!empty($res['blogDraft'])) {
                     return [
-                        'draft' => $res['blogDraft'],
+                        'draft' => $applyTokens($res['blogDraft']),
                         'usedModel' => $res['usedModel'] ?? 'primary-ai',
                         'usedFallback' => false,
                         'refreshedTextModels' => $res['refreshedTextModels'] ?? null,
@@ -1126,7 +1180,7 @@ function ai_generate_blog_with_smart_fallback(?array $cfg, string $prompt, array
         try {
             $res = ai_generate_text_or_blog($backup['cfg'], $backup['apiKey'], 'blog', $fullPrompt, $history, $activeDraft, '', $recentTitles);
             if (!empty($res['blogDraft'])) {
-                return ['draft' => $res['blogDraft'], 'usedModel' => ($backup['cfg']['provider'] . ':' . ($res['usedModel'] ?? 'backup')), 'usedFallback' => false];
+                return ['draft' => $applyTokens($res['blogDraft']), 'usedModel' => ($backup['cfg']['provider'] . ':' . ($res['usedModel'] ?? 'backup')), 'usedFallback' => false];
             }
         } catch (Throwable $e) {
             error_log('[HostingerPHP] Backup AI blog generation failed, using deterministic editorial engine: ' . $e->getMessage());
@@ -1134,7 +1188,7 @@ function ai_generate_blog_with_smart_fallback(?array $cfg, string $prompt, array
     }
 
     return [
-        'draft' => ai_generate_deterministic_blog($prompt, $preferredCategory ?: 'Business & Wealth', $instructions, $recentTitles),
+        'draft' => $applyTokens(ai_generate_deterministic_blog($prompt, $preferredCategory ?: 'Business & Wealth', $instructions, $recentTitles)),
         'usedModel' => 'ditya-editorial-fallback',
         'usedFallback' => true,
     ];
@@ -1268,6 +1322,12 @@ function get_blog_scheduler_config(): array {
     $defaults = [
         'enabled' => false,
         'interval' => '24h',
+        'scheduleMode' => 'interval',
+        'intervalMinutes' => 1440,
+        'dailyTimes' => ['09:00'],
+        'timezoneOffsetMinutes' => 330,
+        'hourlyNewsSync' => true,
+        'lastNewsSyncAt' => null,
         'defaultCategory' => 'Business & Wealth',
         'publishMode' => 'publish',
         'autoTopicsPool' => [
@@ -1288,6 +1348,12 @@ function get_blog_scheduler_config(): array {
         if (is_array($parsed)) {
             $merged = array_merge($defaults, $parsed);
             if (!is_array($merged['queue'] ?? null)) $merged['queue'] = [];
+            if (!is_array($merged['dailyTimes'] ?? null) || empty($merged['dailyTimes'])) $merged['dailyTimes'] = ['09:00'];
+            $mins = (int)($merged['intervalMinutes'] ?? 0);
+            if ($mins < 5 || $mins > 10080) {
+                $iv = (string)($merged['interval'] ?? '24h');
+                $merged['intervalMinutes'] = $iv === '6h' ? 360 : ($iv === '12h' ? 720 : ($iv === '48h' ? 2880 : 1440));
+            }
             if (!is_array($merged['autoTopicsPool'] ?? null) || empty($merged['autoTopicsPool'])) {
                 $merged['autoTopicsPool'] = $defaults['autoTopicsPool'];
             }
@@ -1305,4 +1371,89 @@ function save_blog_scheduler_config(array $cfg): array {
         json_encode($cfg, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
     );
     return $cfg;
+}
+
+function get_integrations_config(): array {
+    $defaults = [
+        'encryptedFinnhubKey' => '',
+        'finnhubKeyHint' => '',
+        'encryptedAlphaVantageKey' => '',
+        'alphaVantageKeyHint' => '',
+        'rssFeedUrls' => ['https://feeds.finance.yahoo.com/rss/2.0/headline?s=^GSPC,^NSEI&region=US&lang=en-US'],
+        'enableNewsContextInAi' => true,
+        'tokens' => [
+            'company_name' => 'Ditya Group',
+            'advisory_email' => 'groupditya@gmail.com',
+            'primary_domain' => 'https://www.dityagroup.com',
+            'consultation_cta' => 'Book an Executive Consultation',
+            'market_benchmark' => 'S&P 500 & Nifty 50',
+        ],
+        'updatedAt' => '',
+    ];
+    $row = get_page_content_row(AI_INTEGRATIONS_SLUG);
+    if ($row && !empty($row['data'])) {
+        $parsed = json_decode($row['data'], true);
+        if (is_array($parsed)) {
+            $merged = array_merge($defaults, $parsed);
+            $merged['tokens'] = array_merge($defaults['tokens'], is_array($parsed['tokens'] ?? null) ? $parsed['tokens'] : []);
+            if (!is_array($merged['rssFeedUrls'] ?? null) || empty($merged['rssFeedUrls'])) {
+                $merged['rssFeedUrls'] = $defaults['rssFeedUrls'];
+            }
+            return $merged;
+        }
+    }
+    return $defaults;
+}
+
+function get_public_integrations_config(): array {
+    $rec = get_integrations_config();
+    return [
+        'finnhubConfigured' => !empty($rec['encryptedFinnhubKey']),
+        'finnhubKeyHint' => (string)($rec['finnhubKeyHint'] ?? ''),
+        'alphaVantageConfigured' => !empty($rec['encryptedAlphaVantageKey']),
+        'alphaVantageKeyHint' => (string)($rec['alphaVantageKeyHint'] ?? ''),
+        'rssFeedUrls' => $rec['rssFeedUrls'],
+        'enableNewsContextInAi' => !empty($rec['enableNewsContextInAi']),
+        'tokens' => $rec['tokens'],
+        'updatedAt' => $rec['updatedAt'] ?: null,
+    ];
+}
+
+function save_integrations_config(array $cfg): array {
+    $cfg['updatedAt'] = gmdate('c');
+    upsert_page_content_row(
+        AI_INTEGRATIONS_SLUG,
+        'Admin AI Integrations & Tokens',
+        json_encode($cfg, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
+    );
+    return $cfg;
+}
+
+function blog_ext_slug(string $slug): string {
+    return BLOG_EXT_PREFIX . substr((string)preg_replace('/[^a-zA-Z0-9_-]/', '_', $slug), 0, 110);
+}
+
+function get_blog_ext_meta(string $slug): array {
+    $key = blog_ext_slug($slug);
+    $row = get_page_content_row($key);
+    if ($row && !empty($row['data'])) {
+        $dec = json_decode($row['data'], true);
+        if (is_array($dec)) return $dec;
+    }
+    return [];
+}
+
+function save_blog_ext_meta(string $slug, array $patch): array {
+    $cur = get_blog_ext_meta($slug);
+    $next = array_merge($cur, $patch, ['updatedAt' => gmdate('c')]);
+    upsert_page_content_row(
+        blog_ext_slug($slug),
+        'Blog Meta: ' . mb_substr($slug, 0, 80),
+        json_encode($next, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
+    );
+    return $next;
+}
+
+function delete_blog_ext_meta(string $slug): void {
+    delete_page_content_row(blog_ext_slug($slug));
 }

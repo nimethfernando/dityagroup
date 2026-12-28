@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdminSession } from '@/lib/adminAuth';
-import { getAIConfig } from '@/lib/aiStorage';
+import { getAIConfig, getIntegrationsConfig } from '@/lib/aiStorage';
 import {
   buildThemedSvgCoverDataUrl,
   generateBlogWithSmartFallback,
@@ -47,6 +47,7 @@ export async function POST(req: NextRequest) {
 
     if (mode === 'preview') {
       const config = await getAIConfig();
+      const integrations = await getIntegrationsConfig();
       const recentTitles = await getRecentBlogTitles(20);
       const gen = await generateBlogWithSmartFallback({
         config,
@@ -54,6 +55,7 @@ export async function POST(req: NextRequest) {
         recentTitles,
         preferredCategory: category,
         instructions,
+        tokens: integrations.tokens,
       });
 
       let image = customImageUrl;

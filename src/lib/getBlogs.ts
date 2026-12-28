@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { prisma } from '@/lib/prisma';
 import { BLOG_POSTS } from '@/lib/blogData';
+import { BlogFaqItem, BlogNewsUpdateItem, getBlogExtendedMeta } from '@/lib/aiStorage';
 
 function materializeStaticBlogImage(image: string | null | undefined, slug: string): string {
   const raw = (image || '').trim();
@@ -46,6 +47,9 @@ export interface CachedBlogItem {
   image: string;
   date: string;
   takeaways?: string[];
+  faqs?: BlogFaqItem[];
+  newsUpdates?: BlogNewsUpdateItem[];
+  published?: boolean;
   featured?: boolean;
   content: string[];
 }
@@ -236,8 +240,8 @@ export async function getAllPublishedBlogs(): Promise<CachedBlogItem[]> {
  * Fetch a single blog by slug, cached with React cache() to deduplicate
  * generateMetadata and page component calls in the same request, plus in-memory cache across requests.
  */
-export const getBlogBySlug = cache(async (slug: string): Promise<CachedBlogItem | null> => {
-  const cacheKey = `blog_${slug}`;
+export const getBlogBySlug = cache(async (slug: string, includeDraft = false): Promise<CachedBlogItem | null> => {
+  const cacheKey = `blog_${slug}_${includeDraft ? 'draft' : 'pub'}`;
   const cached = memoryCache.get(cacheKey);
   if (cached && Date.now() < cached.expiry) {
     return cached.data;
@@ -257,7 +261,7 @@ export const getBlogBySlug = cache(async (slug: string): Promise<CachedBlogItem 
 
       const dbPost = (await Promise.race([dbPromise, timeoutPromise])) as any;
 
-      if (dbPost) {
+      if (dbPost && (dbPost.published || includeDraft)) {
         post = {
           id: dbPost.id,
           title: dbPost.title || 'Article',
@@ -269,6 +273,7 @@ export const getBlogBySlug = cache(async (slug: string): Promise<CachedBlogItem 
           excerpt: dbPost.excerpt || '',
           image: materializeStaticBlogImage(dbPost.image, dbPost.slug || slug),
           takeaways: parseTakeawaysColumn(dbPost.takeaways),
+          published: Boolean(dbPost.published),
           featured: Boolean(dbPost.featured),
           content: (dbPost.content || '').split('\n\n').filter(Boolean),
         };
@@ -294,12 +299,20 @@ export const getBlogBySlug = cache(async (slug: string): Promise<CachedBlogItem 
         readTime: preset.readTime,
         excerpt: preset.excerpt,
         image: preset.image || '/images/hero-banner-clean.jpg',
+        published: true,
         content: preset.content,
       };
     }
   }
 
   if (post) {
+    try {
+      const ext = await getBlogExtendedMeta(post.slug);
+      if (Array.isArray(ext.faqs) && ext.faqs.length > 0) post.faqs = ext.faqs;
+      if (Array.isArray(ext.newsUpdates) && ext.newsUpdates.length > 0) post.newsUpdates = ext.newsUpdates;
+    } catch {
+      // non-fatal
+    }
     memoryCache.set(cacheKey, { data: post, expiry: Date.now() + CACHE_TTL_MS });
   }
 

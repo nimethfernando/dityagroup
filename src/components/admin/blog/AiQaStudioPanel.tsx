@@ -181,6 +181,7 @@ export default function AiQaStudioPanel({
           excerpt: d.excerpt,
           content: d.content,
           takeaways: d.takeaways || [],
+          faqs: d.faqs || [],
           category: d.category || category,
           readTime: d.readTime || '5 min read',
           authorName: d.authorName || 'Ditya Group Editorial',

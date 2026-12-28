@@ -14,7 +14,7 @@ import {
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
-const VALID_INTERVALS: SchedulerInterval[] = ['6h', '12h', '24h', '48h', 'daily_9am'];
+const VALID_INTERVALS: SchedulerInterval[] = ['6h', '12h', '24h', '48h', 'daily_9am', 'custom'];
 
 export async function GET(req: NextRequest) {
   try {
@@ -67,15 +67,42 @@ export async function PUT(req: NextRequest) {
 
     const queue = Array.isArray(body.queue) ? body.queue : cur.queue;
 
-    const saved = await saveBlogSchedulerConfig({
+    const scheduleMode =
+      body.scheduleMode === 'daily_times'
+        ? 'daily_times'
+        : body.scheduleMode === 'interval'
+        ? 'interval'
+        : cur.scheduleMode || 'interval';
+    const rawMins = Number(body.intervalMinutes ?? cur.intervalMinutes ?? 1440);
+    const intervalMinutes = Math.max(5, Math.min(10080, Number.isFinite(rawMins) ? Math.round(rawMins) : 1440));
+    const dailyTimes = Array.isArray(body.dailyTimes)
+      ? body.dailyTimes
+          .map((t: unknown) => String(t || '').trim())
+          .filter((t: string) => /^\d{1,2}:\d{2}$/.test(t))
+      : cur.dailyTimes || ['09:00'];
+    const rawTz = Number(body.timezoneOffsetMinutes ?? cur.timezoneOffsetMinutes ?? 330);
+    const timezoneOffsetMinutes = Math.max(-720, Math.min(840, Number.isFinite(rawTz) ? Math.round(rawTz) : 330));
+    const hourlyNewsSync =
+      typeof body.hourlyNewsSync === 'boolean' ? body.hourlyNewsSync : cur.hourlyNewsSync !== false;
+
+    const draftCfg = {
       ...cur,
       enabled,
       interval,
+      scheduleMode,
+      intervalMinutes,
+      dailyTimes: dailyTimes.length > 0 ? dailyTimes : ['09:00'],
+      timezoneOffsetMinutes,
+      hourlyNewsSync,
       defaultCategory,
       publishMode,
       autoTopicsPool: autoTopicsPool.length > 0 ? autoTopicsPool : cur.autoTopicsPool,
       queue,
-      nextRunAt: enabled ? computeNextScheduleIso(interval) : null,
+    };
+
+    const saved = await saveBlogSchedulerConfig({
+      ...draftCfg,
+      nextRunAt: enabled ? computeNextScheduleIso(draftCfg) : null,
     });
 
     return NextResponse.json({

@@ -19,10 +19,13 @@ import {
   Trash2,
   Loader2,
   Edit3,
+  Newspaper,
+  ExternalLink,
 } from 'lucide-react';
 import { useConsultation } from '@/contexts/ConsultationContext';
 import SafeImage from '@/components/SafeImage';
 import BlogArticleBody from '@/components/blog/BlogArticleBody';
+import { BlogLink } from '@/components/blog/BlogLink';
 
 export interface SinglePostData {
   title: string;
@@ -32,6 +35,16 @@ export interface SinglePostData {
   readTime: string;
   excerpt: string;
   takeaways?: string[];
+  faqs?: { question: string; answer: string }[];
+  newsUpdates?: {
+    title: string;
+    source: string;
+    url: string;
+    publishedAt: string;
+    summary?: string;
+    sentiment?: 'positive' | 'neutral' | 'caution';
+  }[];
+  published?: boolean;
   featured?: boolean;
   image?: string;
   content: string[];
@@ -61,8 +74,20 @@ export default function BlogPostClient({
   const { openModal } = useConsultation();
   const [post, setPost] = React.useState<SinglePostData>(initialPost);
   const [recentPosts, setRecentPosts] = React.useState<SidebarRecentPost[]>(initialRecentPosts);
+  const [resolvingDynamicSlug, setResolvingDynamicSlug] = React.useState(false);
+  const [notFoundDynamic, setNotFoundDynamic] = React.useState(false);
   const [isAdminUi, setIsAdminUi] = React.useState(false);
   const [deletingPost, setDeletingPost] = React.useState(false);
+
+  React.useLayoutEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (process.env.NEXT_PUBLIC_STATIC_EXPORT !== 'true') return;
+    const match = window.location.pathname.match(/^\/blog\/([^/]+)\/?$/);
+    const activeSlug = match?.[1] ? decodeURIComponent(match[1]) : slug;
+    if (activeSlug && slug && activeSlug !== slug) {
+      setResolvingDynamicSlug(true);
+    }
+  }, [slug]);
 
   React.useEffect(() => {
     setIsAdminUi(
@@ -112,29 +137,138 @@ export default function BlogPostClient({
   };
 
   React.useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const match = window.location.pathname.match(/^\/blog\/([^/]+)\/?$/);
+      const urlSlug = match?.[1] ? decodeURIComponent(match[1]) : slug;
+      if (urlSlug && slug && urlSlug !== slug) return;
+    }
     setPost(initialPost);
     setRecentPosts(initialRecentPosts);
-  }, [initialPost, initialRecentPosts]);
+  }, [initialPost, initialRecentPosts, slug]);
 
-  // On static Hostinger export, hydrate freshly published DB blogs dynamically if URL slug differs or needs live refresh
+  // Hydrate freshly published DB blogs or ?preview=true draft views via /api/blogs
   React.useEffect(() => {
-    if (process.env.NEXT_PUBLIC_STATIC_EXPORT !== 'true' || typeof window === 'undefined') return;
+    if (typeof window === 'undefined') return;
+    const isPreviewParam = new URLSearchParams(window.location.search).get('preview') === 'true';
+    const isStatic = process.env.NEXT_PUBLIC_STATIC_EXPORT === 'true';
     const match = window.location.pathname.match(/^\/blog\/([^/]+)\/?$/);
     const activeSlug = match?.[1] ? decodeURIComponent(match[1]) : slug;
+    const slugMismatch = Boolean(activeSlug && slug && activeSlug !== slug);
+    if (!isStatic && !isPreviewParam && !slugMismatch) return;
     if (!activeSlug) return;
 
-    fetch(`/api/blogs?slug=${encodeURIComponent(activeSlug)}`, { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json) => {
-        if (json?.success && json?.data?.post) {
-          setPost(json.data.post);
+    let cancelled = false;
+    if (slugMismatch) {
+      setResolvingDynamicSlug(true);
+      setNotFoundDynamic(false);
+    }
+
+    const apiUrl = `/api/blogs?slug=${encodeURIComponent(activeSlug)}${
+      isPreviewParam ? '&preview=true' : ''
+    }`;
+
+    fetch(apiUrl, { cache: 'no-store' })
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        return { ok: res.ok, json };
+      })
+      .then(({ ok, json }) => {
+        if (cancelled) return;
+        if (ok && json?.success && json?.data?.post) {
+          const fetchedPost = json.data.post as SinglePostData;
+          setPost(fetchedPost);
           if (Array.isArray(json.data.recentPosts)) {
             setRecentPosts(json.data.recentPosts);
           }
+          if (fetchedPost.title) {
+            document.title = `${fetchedPost.title} | Ditya Group Blog`;
+            const metaDesc = document.querySelector('meta[name="description"]');
+            if (metaDesc && fetchedPost.excerpt) {
+              metaDesc.setAttribute('content', fetchedPost.excerpt);
+            }
+          }
+          setNotFoundDynamic(false);
+        } else if (slugMismatch) {
+          setNotFoundDynamic(true);
+          document.title = 'Article Not Found | Ditya Group Blog';
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled && slugMismatch) {
+          setNotFoundDynamic(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setResolvingDynamicSlug(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [slug]);
+
+  if (resolvingDynamicSlug) {
+    return (
+      <div className="pb-20 bg-white dark:bg-[#030F0E] text-[#041614] dark:text-gray-100 transition-colors duration-200">
+        <section className="bg-gradient-to-r from-[#020D0C] via-[#041614] to-[#0D2622] text-white py-16 lg:py-20 border-b border-white/5">
+          <div className="max-w-[1240px] mx-auto px-4 sm:px-6 space-y-5">
+            <Link
+              href="/blog"
+              className="inline-flex items-center space-x-2 text-xs font-semibold text-emerald-400 hover:text-emerald-300 bg-white/5 border border-white/10 px-3.5 py-1.5 rounded-full transition-all"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back to All Articles</span>
+            </Link>
+            <div className="h-9 sm:h-11 w-3/4 max-w-2xl rounded-xl bg-white/10 animate-pulse" />
+            <div className="h-4 w-56 rounded-lg bg-white/10 animate-pulse" />
+          </div>
+        </section>
+        <section className="py-16 max-w-[1240px] mx-auto px-4 sm:px-6">
+          <div className="max-w-3xl space-y-4">
+            <div className="h-64 sm:h-80 w-full rounded-3xl bg-gray-100 dark:bg-white/5 animate-pulse" />
+            <div className="h-4 w-full rounded bg-gray-100 dark:bg-white/5 animate-pulse" />
+            <div className="h-4 w-5/6 rounded bg-gray-100 dark:bg-white/5 animate-pulse" />
+            <div className="h-4 w-2/3 rounded bg-gray-100 dark:bg-white/5 animate-pulse" />
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  if (notFoundDynamic) {
+    return (
+      <div className="pb-20 bg-white dark:bg-[#030F0E] text-[#041614] dark:text-gray-100 transition-colors duration-200">
+        <section className="bg-gradient-to-r from-[#020D0C] via-[#041614] to-[#0D2622] text-white py-16 lg:py-20 border-b border-white/5">
+          <div className="max-w-[1240px] mx-auto px-4 sm:px-6 space-y-4">
+            <Link
+              href="/blog"
+              className="inline-flex items-center space-x-2 text-xs font-semibold text-emerald-400 hover:text-emerald-300 bg-white/5 border border-white/10 px-3.5 py-1.5 rounded-full transition-all"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back to All Articles</span>
+            </Link>
+            <h1 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold !text-white leading-tight">
+              Article Not Found
+            </h1>
+            <p className="text-sm text-gray-300 max-w-xl">
+              This article may have been moved, unpublished, or permanently deleted.
+            </p>
+          </div>
+        </section>
+        <section className="py-14 max-w-[1240px] mx-auto px-4 sm:px-6">
+          <Link
+            href="/blog"
+            className="btn-ditya-orange text-xs py-2.5 px-5 font-semibold inline-flex items-center space-x-2"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Explore All Articles</span>
+          </Link>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="pb-20 bg-white dark:bg-[#030F0E] text-[#041614] dark:text-gray-100 transition-colors duration-200">
@@ -173,6 +307,11 @@ export default function BlogPostClient({
                 <span className="inline-flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-wider text-[#041614] bg-amber-300 px-3 py-1.5 rounded-full shadow-md">
                   <Star className="w-3.5 h-3.5 fill-[#041614]" />
                   <span>Featured</span>
+                </span>
+              )}
+              {post.published === false && (
+                <span className="inline-flex items-center text-[11px] font-extrabold uppercase tracking-wider text-amber-200 bg-white/10 border border-amber-300/40 px-3 py-1.5 rounded-full">
+                  Draft Preview
                 </span>
               )}
               {isAdminUi && (
@@ -250,6 +389,57 @@ export default function BlogPostClient({
               content={post.content}
             />
 
+            {/* Live Tracked Market & Industry News Wire Updates */}
+            {Array.isArray(post.newsUpdates) && post.newsUpdates.length > 0 && (
+              <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-500/20 bg-[#F8FAFC] dark:bg-white/[0.03] p-5 sm:p-6 space-y-3.5">
+                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[#059669] dark:text-emerald-400">
+                  <Newspaper className="w-4 h-4" />
+                  <span>Live Market &amp; Industry Wire Updates</span>
+                </div>
+                <div className="space-y-3">
+                  {post.newsUpdates.map((item, idx) => (
+                    <a
+                      key={idx}
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block p-3.5 rounded-xl bg-white dark:bg-[#041614] border border-gray-200/80 dark:border-white/10 hover:border-[#059669] transition-colors group"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-[10px] font-bold uppercase tracking-wider">
+                            <span className="text-[#059669] dark:text-emerald-400">{item.source}</span>
+                            {item.sentiment && (
+                              <span
+                                className={`px-2 py-0.5 rounded-full ${
+                                  item.sentiment === 'positive'
+                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                    : item.sentiment === 'caution'
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                                    : 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                                }`}
+                              >
+                                {item.sentiment}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs sm:text-sm font-bold text-[#041614] dark:text-white group-hover:text-[#059669] transition-colors">
+                            {item.title}
+                          </p>
+                          {item.summary && (
+                            <p className="text-xs text-gray-500 dark:text-gray-400 line-clamp-2">
+                              {item.summary}
+                            </p>
+                          )}
+                        </div>
+                        <ExternalLink className="w-3.5 h-3.5 text-gray-400 group-hover:text-[#059669] shrink-0 mt-1" />
+                      </div>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Bottom Navigation & Share */}
             <div className="pt-10 mt-10 border-t border-gray-200 dark:border-white/10 flex flex-wrap justify-between items-center gap-4">
               <Link
@@ -286,7 +476,7 @@ export default function BlogPostClient({
                     <div className="w-2 h-2 rounded-full bg-[#059669] mt-2 shrink-0 group-hover:scale-125 transition-transform" />
                     <div>
                       <h4 className="text-xs sm:text-sm font-bold text-[#041614] dark:text-gray-200 group-hover:text-[#059669] dark:group-hover:text-emerald-400 transition-colors leading-snug line-clamp-2">
-                        <Link href={`/blog/${r.slug}`} prefetch={true}>{r.title}</Link>
+                        <BlogLink href={`/blog/${r.slug}`}>{r.title}</BlogLink>
                       </h4>
                       <span className="text-[11px] text-gray-400 mt-1 block">{r.date}</span>
                     </div>

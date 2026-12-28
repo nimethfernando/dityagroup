@@ -54,7 +54,10 @@ export async function generateMetadata({ params }: BlogPostPageProps): Promise<M
   const author = post.author || 'Ditya Group';
   const category = post.category || 'Articles';
   const canonicalUrl = `${siteUrl}/blog/${encodeURIComponent(slug)}`;
-  const ogImagePath = image.startsWith('data:') ? '/images/hero-banner-clean.jpg' : image;
+  const ogImagePath =
+    image.startsWith('data:') || image.startsWith('/api/admin/ai/image/')
+      ? `/api/blogs/banner/${encodeURIComponent(slug)}`
+      : image;
   const fullImageUrl = ogImagePath.startsWith('http')
     ? ogImagePath
     : `${siteUrl}${ogImagePath.startsWith('/') ? '' : '/'}${ogImagePath}`;
@@ -131,11 +134,12 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
     '@type': 'BlogPosting',
     headline: post.title,
     description: post.excerpt,
-    image: post.image?.startsWith('data:')
-      ? `${siteUrl}/images/hero-banner-clean.jpg`
-      : post.image?.startsWith('http')
-      ? post.image
-      : `${siteUrl}${post.image?.startsWith('/') ? '' : '/'}${post.image || 'images/hero-banner-clean.jpg'}`,
+    image:
+      post.image?.startsWith('data:') || post.image?.startsWith('/api/admin/ai/image/')
+        ? `${siteUrl}/api/blogs/banner/${encodeURIComponent(slug)}`
+        : post.image?.startsWith('http')
+        ? post.image
+        : `${siteUrl}${post.image?.startsWith('/') ? '' : '/'}${post.image || 'images/hero-banner-clean.jpg'}`,
     author: {
       '@type': 'Person',
       name: post.author,
@@ -156,12 +160,34 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
     },
   };
 
+  const faqJsonLd =
+    Array.isArray(post.faqs) && post.faqs.length > 0
+      ? {
+          '@context': 'https://schema.org',
+          '@type': 'FAQPage',
+          mainEntity: post.faqs.map((faq) => ({
+            '@type': 'Question',
+            name: faq.question,
+            acceptedAnswer: {
+              '@type': 'Answer',
+              text: faq.answer,
+            },
+          })),
+        }
+      : null;
+
   return (
     <>
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(blogJsonLd) }}
       />
+      {faqJsonLd && (
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }}
+        />
+      )}
       <BlogPostClient
         slug={slug}
         post={post}

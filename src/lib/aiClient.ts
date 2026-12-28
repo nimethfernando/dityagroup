@@ -1,6 +1,7 @@
 import {
   AIProvider,
   AIConfigRecord,
+  BlogNewsUpdateItem,
   ChatMessage,
   decryptSecret,
   GeneratedBlogDraft,
@@ -150,27 +151,84 @@ function wrapTitleLines(title: string, maxChars = 32, maxLines = 3): string[] {
   return lines.slice(0, maxLines);
 }
 
-/**
- * Guaranteed custom-themed graphic banner fallback (1200x630 SVG data URL)
- * so blog articles never show broken or missing cover images.
- */
-export function buildThemedSvgCoverDataUrl(title: string, category = 'Ditya Group'): string {
+export type BannerSentiment = 'bullish' | 'bearish' | 'neutral' | 'executive';
+
+export function interpolateBlogTokens(
+  text: string,
+  tokens: Record<string, string> = {}
+): string {
+  if (!text || !tokens) return text;
+  const normalized: Record<string, string> = {};
+  for (const [k, v] of Object.entries(tokens)) {
+    const cleanKey = k.trim().toLowerCase();
+    if (cleanKey && v !== undefined && v !== null) {
+      normalized[cleanKey] = String(v);
+    }
+  }
+  return text.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (match, rawKey) => {
+    const found = normalized[String(rawKey).trim().toLowerCase()];
+    return found !== undefined && found !== '' ? found : match;
+  });
+}
+
+export function buildThemedSvgRaw(
+  title: string,
+  category = 'Ditya Group',
+  sentiment: BannerSentiment = 'executive'
+): string {
   const safeCat = escapeXml((category || 'Ditya Group Editorial').toUpperCase().slice(0, 34));
   const lines = wrapTitleLines(title, 30, 3);
   const tspans = lines
     .map((line, i) => `<tspan x="84" dy="${i === 0 ? 0 : 64}">${escapeXml(line)}</tspan>`)
     .join('');
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  const palette =
+    sentiment === 'bullish'
+      ? {
+          bg0: '#02120E',
+          bg1: '#052E22',
+          bg2: '#094433',
+          glow: '#10B981',
+          accent: '#34D399',
+          pillBg: '#059669',
+        }
+      : sentiment === 'bearish'
+      ? {
+          bg0: '#16070A',
+          bg1: '#280D12',
+          bg2: '#3B151B',
+          glow: '#F43F5E',
+          accent: '#FDA4AF',
+          pillBg: '#E11D48',
+        }
+      : sentiment === 'neutral'
+      ? {
+          bg0: '#081018',
+          bg1: '#0F1F2E',
+          bg2: '#162C3D',
+          glow: '#F59E0B',
+          accent: '#FCD34D',
+          pillBg: '#D97706',
+        }
+      : {
+          bg0: '#020D0C',
+          bg1: '#041E1A',
+          bg2: '#0A2E28',
+          glow: '#10B981',
+          accent: '#34D399',
+          pillBg: '#059669',
+        };
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#020D0C"/>
-      <stop offset="55%" stop-color="#041E1A"/>
-      <stop offset="100%" stop-color="#0A2E28"/>
+      <stop offset="0%" stop-color="${palette.bg0}"/>
+      <stop offset="55%" stop-color="${palette.bg1}"/>
+      <stop offset="100%" stop-color="${palette.bg2}"/>
     </linearGradient>
     <radialGradient id="glow" cx="0.82" cy="0.22" r="0.55">
-      <stop offset="0%" stop-color="#10B981" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#041614" stop-opacity="0"/>
+      <stop offset="0%" stop-color="${palette.glow}" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="${palette.bg0}" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#D4AF37"/>
@@ -179,20 +237,31 @@ export function buildThemedSvgCoverDataUrl(title: string, category = 'Ditya Grou
   </defs>
   <rect width="1200" height="630" fill="url(#bg)"/>
   <rect width="1200" height="630" fill="url(#glow)"/>
-  <g stroke="#10B981" stroke-opacity="0.16" fill="none">
+  <g stroke="${palette.glow}" stroke-opacity="0.18" fill="none">
     <circle cx="960" cy="240" r="220" stroke-width="1.5"/>
     <circle cx="960" cy="240" r="165" stroke-width="1"/>
     <circle cx="960" cy="240" r="105" stroke-width="1" stroke="#D4AF37" stroke-opacity="0.3"/>
     <polygon points="960,80 1100,320 820,320" stroke-width="1" stroke="#D4AF37" stroke-opacity="0.22"/>
     <polygon points="960,400 1100,160 820,160" stroke-width="1" stroke-opacity="0.18"/>
   </g>
-  <rect x="84" y="96" width="${Math.max(180, safeCat.length * 12 + 44)}" height="38" rx="19" fill="#059669" fill-opacity="0.24" stroke="#10B981" stroke-opacity="0.5"/>
-  <text x="106" y="121" fill="#34D399" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="700" letter-spacing="2">${safeCat}</text>
+  <rect x="84" y="96" width="${Math.max(180, safeCat.length * 12 + 44)}" height="38" rx="19" fill="${palette.pillBg}" fill-opacity="0.24" stroke="${palette.glow}" stroke-opacity="0.55"/>
+  <text x="106" y="121" fill="${palette.accent}" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="700" letter-spacing="2">${safeCat}</text>
   <text x="84" y="238" fill="#FFFFFF" font-family="Georgia, Times New Roman, serif" font-size="50" font-weight="700">${tspans}</text>
   <rect x="84" y="486" width="120" height="4" rx="2" fill="url(#gold)"/>
   <text x="84" y="542" fill="#CBD5E1" font-family="Arial, Helvetica, sans-serif" font-size="22" font-weight="700" letter-spacing="1">DITYA GROUP • EXECUTIVE BRIEFING</text>
 </svg>`;
+}
 
+/**
+ * Guaranteed custom-themed graphic banner fallback (1200x630 SVG data URL)
+ * so blog articles never show broken or missing cover images.
+ */
+export function buildThemedSvgCoverDataUrl(
+  title: string,
+  category = 'Ditya Group',
+  sentiment: BannerSentiment = 'executive'
+): string {
+  const svg = buildThemedSvgRaw(title, category, sentiment);
   return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
 }
 
@@ -1282,15 +1351,51 @@ export async function generateBlogWithSmartFallback(params: {
   recentTitles?: string[];
   preferredCategory?: string;
   instructions?: string;
+  tokens?: Record<string, string>;
+  newsContext?: BlogNewsUpdateItem[];
 }): Promise<{ draft: GeneratedBlogDraft; usedModel: string; usedFallback: boolean }> {
-  const { config, prompt, history = [], activeBlogDraft, recentTitles = [], preferredCategory, instructions } = params;
-  const fullPrompt = instructions?.trim()
-    ? `${prompt.trim()}\n\nAdditional style/editorial instructions: ${instructions.trim()}${
-        preferredCategory ? `\nPreferred category: ${preferredCategory}` : ''
-      }`
-    : preferredCategory
-    ? `${prompt.trim()}\n\nPreferred category: ${preferredCategory}`
-    : prompt.trim();
+  const {
+    config,
+    prompt,
+    history = [],
+    activeBlogDraft,
+    recentTitles = [],
+    preferredCategory,
+    instructions,
+    tokens = {},
+    newsContext = [],
+  } = params;
+
+  const newsLines =
+    newsContext.length > 0
+      ? `\n\nOptional live market & industry wire headlines for timely context:\n${newsContext
+          .slice(0, 4)
+          .map((n) => `- ${n.title} (${n.source})`)
+          .join('\n')}`
+      : '';
+
+  const tokenList = Object.keys(tokens);
+  const tokenHint =
+    tokenList.length > 0
+      ? `\nAvailable dynamic platform variables you may naturally incorporate if relevant: ${tokenList
+          .slice(0, 8)
+          .map((t) => `{{${t}}}`)
+          .join(', ')}`
+      : '';
+
+  const fullPrompt = `${prompt.trim()}${
+    instructions?.trim() ? `\n\nAdditional style/editorial instructions: ${instructions.trim()}` : ''
+  }${preferredCategory ? `\nPreferred category: ${preferredCategory}` : ''}${newsLines}${tokenHint}`;
+
+  const finalizeDraft = (d: GeneratedBlogDraft): GeneratedBlogDraft => ({
+    ...d,
+    title: interpolateBlogTokens(d.title, tokens),
+    excerpt: interpolateBlogTokens(d.excerpt, tokens),
+    content: interpolateBlogTokens(d.content, tokens),
+    takeaways: Array.isArray(d.takeaways)
+      ? d.takeaways.map((t) => interpolateBlogTokens(t, tokens))
+      : [],
+  });
 
   const tryProvider = async (
     provider?: AIProvider,
@@ -1326,7 +1431,7 @@ export async function generateBlogWithSmartFallback(params: {
       config?.availableTextModels
     );
     if (primaryRes) {
-      return { ...primaryRes, usedFallback: false };
+      return { ...primaryRes, draft: finalizeDraft(primaryRes.draft), usedFallback: false };
     }
   } catch (err) {
     console.warn('[AI Fallback] Primary provider failed, checking backup:', err);
@@ -1340,18 +1445,20 @@ export async function generateBlogWithSmartFallback(params: {
       config?.backupTextModel
     );
     if (backupRes) {
-      return { ...backupRes, usedFallback: false };
+      return { ...backupRes, draft: finalizeDraft(backupRes.draft), usedFallback: false };
     }
   } catch (err) {
     console.warn('[AI Fallback] Backup provider failed, using deterministic editorial engine:', err);
   }
 
   return {
-    draft: generateDeterministicFallbackBlog(
-      prompt,
-      preferredCategory || 'Business & Wealth',
-      instructions || '',
-      recentTitles
+    draft: finalizeDraft(
+      generateDeterministicFallbackBlog(
+        prompt,
+        preferredCategory || 'Business & Wealth',
+        instructions || '',
+        recentTitles
+      )
     ),
     usedModel: 'ditya-editorial-fallback',
     usedFallback: true,

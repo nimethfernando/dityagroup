@@ -59,7 +59,50 @@ export interface GeneratedBlogDraft {
   publishedAt?: string;
 }
 
-export type SchedulerInterval = '6h' | '12h' | '24h' | '48h' | 'daily_9am';
+export type SchedulerInterval = '6h' | '12h' | '24h' | '48h' | 'daily_9am' | 'custom';
+
+export interface BlogFaqItem {
+  question: string;
+  answer: string;
+}
+
+export interface BlogNewsUpdateItem {
+  title: string;
+  source: string;
+  url: string;
+  publishedAt: string;
+  summary?: string;
+  sentiment?: 'positive' | 'neutral' | 'caution';
+}
+
+export interface BlogExtendedMeta {
+  faqs?: BlogFaqItem[];
+  newsUpdates?: BlogNewsUpdateItem[];
+  sentiment?: 'bullish' | 'bearish' | 'neutral' | 'executive';
+  updatedAt?: string;
+}
+
+export interface IntegrationsConfigRecord {
+  encryptedFinnhubKey?: string;
+  finnhubKeyHint?: string;
+  encryptedAlphaVantageKey?: string;
+  alphaVantageKeyHint?: string;
+  rssFeedUrls: string[];
+  enableNewsContextInAi: boolean;
+  tokens: Record<string, string>;
+  updatedAt: string;
+}
+
+export interface PublicIntegrationsConfig {
+  finnhubConfigured: boolean;
+  finnhubKeyHint: string;
+  alphaVantageConfigured: boolean;
+  alphaVantageKeyHint: string;
+  rssFeedUrls: string[];
+  enableNewsContextInAi: boolean;
+  tokens: Record<string, string>;
+  updatedAt: string | null;
+}
 
 export interface BlogSchedulerQueueItem {
   id: string;
@@ -78,6 +121,12 @@ export interface BlogSchedulerQueueItem {
 export interface BlogSchedulerConfig {
   enabled: boolean;
   interval: SchedulerInterval;
+  scheduleMode?: 'interval' | 'daily_times';
+  intervalMinutes?: number;
+  dailyTimes?: string[];
+  timezoneOffsetMinutes?: number;
+  hourlyNewsSync?: boolean;
+  lastNewsSyncAt?: string | null;
   defaultCategory: string;
   publishMode: 'publish' | 'draft';
   autoTopicsPool: string[];
@@ -132,6 +181,8 @@ export const AI_CHAT_INDEX_SLUG = 'admin_ai_chat_index';
 export const AI_CHAT_PREFIX = 'admin_ai_chat_';
 export const AI_IMAGE_PREFIX = 'admin_ai_img_';
 export const BLOG_SCHEDULER_SLUG = 'admin_blog_scheduler';
+export const AI_INTEGRATIONS_SLUG = 'admin_ai_integrations';
+export const BLOG_EXT_PREFIX = 'blog_ext_';
 
 const CACHE_DIR = path.join(os.tmpdir(), 'ditya_ai_store');
 const memoryStore = new Map<string, { data: unknown; expiry: number }>();
@@ -519,9 +570,32 @@ const DEFAULT_AUTO_TOPICS = [
 export async function getBlogSchedulerConfig(forceRefresh = false): Promise<BlogSchedulerConfig> {
   const stored = await readRecord<BlogSchedulerConfig>(BLOG_SCHEDULER_SLUG, forceRefresh);
   if (stored && typeof stored === 'object') {
+    const rawMins = Number(stored.intervalMinutes || 0);
+    const intervalMinutes =
+      rawMins >= 5 && rawMins <= 10080
+        ? rawMins
+        : stored.interval === '6h'
+        ? 360
+        : stored.interval === '12h'
+        ? 720
+        : stored.interval === '48h'
+        ? 2880
+        : 1440;
     return {
       enabled: Boolean(stored.enabled),
       interval: stored.interval || '24h',
+      scheduleMode: stored.scheduleMode === 'daily_times' ? 'daily_times' : 'interval',
+      intervalMinutes,
+      dailyTimes:
+        Array.isArray(stored.dailyTimes) && stored.dailyTimes.length > 0
+          ? stored.dailyTimes
+          : ['09:00'],
+      timezoneOffsetMinutes:
+        typeof stored.timezoneOffsetMinutes === 'number'
+          ? stored.timezoneOffsetMinutes
+          : 330,
+      hourlyNewsSync: stored.hourlyNewsSync !== false,
+      lastNewsSyncAt: stored.lastNewsSyncAt || null,
       defaultCategory: stored.defaultCategory || 'Business & Wealth',
       publishMode: stored.publishMode === 'draft' ? 'draft' : 'publish',
       autoTopicsPool:
@@ -537,6 +611,12 @@ export async function getBlogSchedulerConfig(forceRefresh = false): Promise<Blog
   return {
     enabled: false,
     interval: '24h',
+    scheduleMode: 'interval',
+    intervalMinutes: 1440,
+    dailyTimes: ['09:00'],
+    timezoneOffsetMinutes: 330,
+    hourlyNewsSync: true,
+    lastNewsSyncAt: null,
     defaultCategory: 'Business & Wealth',
     publishMode: 'publish',
     autoTopicsPool: DEFAULT_AUTO_TOPICS,
@@ -553,4 +633,115 @@ export async function saveBlogSchedulerConfig(config: BlogSchedulerConfig): Prom
   };
   await writeRecord(BLOG_SCHEDULER_SLUG, 'Admin Blog Auto-Scheduler', updated);
   return updated;
+}
+
+// =========================================================================
+// INTEGRATIONS (FINNHUB, ALPHA VANTAGE, RSS FEEDS) & DYNAMIC TOKENS
+// =========================================================================
+
+const DEFAULT_RSS_FEEDS = [
+  'https://feeds.finance.yahoo.com/rss/2.0/headline?s=^GSPC,^NSEI&region=US&lang=en-US',
+];
+
+const DEFAULT_PLATFORM_TOKENS: Record<string, string> = {
+  company_name: 'Ditya Group',
+  advisory_email: 'groupditya@gmail.com',
+  primary_domain: 'https://www.dityagroup.com',
+  consultation_cta: 'Book an Executive Consultation',
+  market_benchmark: 'S&P 500 & Nifty 50',
+};
+
+export async function getIntegrationsConfig(
+  forceRefresh = false
+): Promise<IntegrationsConfigRecord> {
+  const stored = await readRecord<IntegrationsConfigRecord>(
+    AI_INTEGRATIONS_SLUG,
+    forceRefresh
+  );
+  if (stored && typeof stored === 'object') {
+    return {
+      encryptedFinnhubKey: stored.encryptedFinnhubKey,
+      finnhubKeyHint: stored.finnhubKeyHint,
+      encryptedAlphaVantageKey: stored.encryptedAlphaVantageKey,
+      alphaVantageKeyHint: stored.alphaVantageKeyHint,
+      rssFeedUrls:
+        Array.isArray(stored.rssFeedUrls) && stored.rssFeedUrls.length > 0
+          ? stored.rssFeedUrls
+          : DEFAULT_RSS_FEEDS,
+      enableNewsContextInAi: stored.enableNewsContextInAi !== false,
+      tokens: {
+        ...DEFAULT_PLATFORM_TOKENS,
+        ...(stored.tokens && typeof stored.tokens === 'object' ? stored.tokens : {}),
+      },
+      updatedAt: stored.updatedAt || new Date().toISOString(),
+    };
+  }
+  return {
+    rssFeedUrls: DEFAULT_RSS_FEEDS,
+    enableNewsContextInAi: true,
+    tokens: { ...DEFAULT_PLATFORM_TOKENS },
+    updatedAt: '',
+  };
+}
+
+export async function getPublicIntegrationsConfig(
+  forceRefresh = false
+): Promise<PublicIntegrationsConfig> {
+  const rec = await getIntegrationsConfig(forceRefresh);
+  return {
+    finnhubConfigured: Boolean(rec.encryptedFinnhubKey),
+    finnhubKeyHint: rec.finnhubKeyHint || '',
+    alphaVantageConfigured: Boolean(rec.encryptedAlphaVantageKey),
+    alphaVantageKeyHint: rec.alphaVantageKeyHint || '',
+    rssFeedUrls: rec.rssFeedUrls,
+    enableNewsContextInAi: rec.enableNewsContextInAi,
+    tokens: rec.tokens,
+    updatedAt: rec.updatedAt || null,
+  };
+}
+
+export async function saveIntegrationsConfig(
+  config: IntegrationsConfigRecord
+): Promise<IntegrationsConfigRecord> {
+  const next: IntegrationsConfigRecord = {
+    ...config,
+    updatedAt: new Date().toISOString(),
+  };
+  await writeRecord(AI_INTEGRATIONS_SLUG, 'Admin AI Integrations & Tokens', next);
+  return next;
+}
+
+export async function getBlogExtendedMeta(
+  slug: string,
+  forceRefresh = false
+): Promise<BlogExtendedMeta> {
+  const cleanSlug = slug.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 110);
+  if (!cleanSlug) return {};
+  const rec = await readRecord<BlogExtendedMeta>(
+    `${BLOG_EXT_PREFIX}${cleanSlug}`,
+    forceRefresh
+  );
+  return rec && typeof rec === 'object' ? rec : {};
+}
+
+export async function saveBlogExtendedMeta(
+  slug: string,
+  patch: Partial<BlogExtendedMeta>
+): Promise<BlogExtendedMeta> {
+  const cleanSlug = slug.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 110);
+  if (!cleanSlug) return {};
+  const cur = await getBlogExtendedMeta(slug, true);
+  const next: BlogExtendedMeta = {
+    ...cur,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  await writeRecord(`${BLOG_EXT_PREFIX}${cleanSlug}`, `Blog Meta: ${slug.slice(0, 80)}`, next);
+  return next;
+}
+
+export async function deleteBlogExtendedMeta(slug: string): Promise<void> {
+  const cleanSlug = slug.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 110);
+  if (!cleanSlug) return;
+  await deleteRecord(`${BLOG_EXT_PREFIX}${cleanSlug}`);
 }

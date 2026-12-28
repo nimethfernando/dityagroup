@@ -10,6 +10,7 @@ require_once __DIR__ . '/_lib.php';
 require_once __DIR__ . '/_smtp.php';
 require_once __DIR__ . '/_sync.php';
 require_once __DIR__ . '/_ai.php';
+require_once __DIR__ . '/_news.php';
 
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 if ($method === 'OPTIONS') {
@@ -26,8 +27,25 @@ if ($rawRoute === '') {
     $rawRoute = preg_replace('/^\/api\/?/', '', $uriPath);
 }
 $route = trim($rawRoute, '/');
-// Normalize legacy .php suffixes if requested directly
+// Normalize legacy .php suffixes & compatibility aliases if requested directly
 $route = preg_replace('/\.php$/', '', $route);
+$cmsAliasAction = '';
+if ($route === 'cms/admin/blogs/auto-publish') {
+    $route = 'admin/ai/one-click';
+} elseif ($route === 'cms/admin/qa/suggest-questions') {
+    $route = 'admin/ai/qa';
+    $cmsAliasAction = 'questions';
+} elseif ($route === 'cms/admin/qa/answer') {
+    $route = 'admin/ai/qa';
+    $cmsAliasAction = 'answer';
+} elseif ($route === 'cms/blogs') {
+    $route = 'blogs';
+} elseif (str_starts_with($route, 'cms/blogs/')) {
+    $_GET['slug'] = trim(substr($route, strlen('cms/blogs/')), '/');
+    $route = 'blogs';
+} elseif (str_starts_with($route, 'cms/media/banner/')) {
+    $route = 'blogs/banner/' . trim(substr($route, strlen('cms/media/banner/')), '/');
+}
 
 function parse_takeaways_col($raw): array {
     if (is_array($raw)) {
@@ -77,8 +95,43 @@ function deduplicate_blog_slug(PDO $pdo, string $baseSlug, string $excludeId = '
     return substr($clean, 0, 75) . '-' . time();
 }
 
-function compute_next_schedule_iso(string $interval, ?int $fromTs = null): string {
+function compute_next_schedule_iso($cfgOrInterval, ?int $fromTs = null): string {
     $base = $fromTs ?? time();
+    if (is_array($cfgOrInterval)) {
+        $mode = (string)($cfgOrInterval['scheduleMode'] ?? 'interval');
+        $dailyTimes = is_array($cfgOrInterval['dailyTimes'] ?? null) ? $cfgOrInterval['dailyTimes'] : [];
+        if ($mode === 'daily_times' && !empty($dailyTimes)) {
+            $offsetMins = (int)($cfgOrInterval['timezoneOffsetMinutes'] ?? 330);
+            $offsetSec = $offsetMins * 60;
+            $localBase = $base + $offsetSec;
+            $y = (int)gmdate('Y', $localBase);
+            $mo = (int)gmdate('n', $localBase);
+            $d = (int)gmdate('j', $localBase);
+            $earliest = PHP_INT_MAX;
+            foreach ($dailyTimes as $rawTime) {
+                if (preg_match('/^(\d{1,2}):(\d{2})$/', trim((string)$rawTime), $m)) {
+                    $hh = min(23, max(0, (int)$m[1]));
+                    $mm = min(59, max(0, (int)$m[2]));
+                    $candUtc = gmmktime($hh, $mm, 0, $mo, $d, $y) - $offsetSec;
+                    if ($candUtc <= $base) {
+                        $candUtc += 86400;
+                    }
+                    if ($candUtc < $earliest) $earliest = $candUtc;
+                }
+            }
+            if ($earliest < PHP_INT_MAX) {
+                return gmdate('c', $earliest);
+            }
+        }
+        $customMins = (int)($cfgOrInterval['intervalMinutes'] ?? 0);
+        if ($customMins >= 5 && $customMins <= 10080) {
+            return gmdate('c', $base + ($customMins * 60));
+        }
+        $interval = (string)($cfgOrInterval['interval'] ?? '24h');
+    } else {
+        $interval = (string)$cfgOrInterval;
+    }
+
     if ($interval === '6h') return gmdate('c', $base + 6 * 3600);
     if ($interval === '12h') return gmdate('c', $base + 12 * 3600);
     if ($interval === '48h') return gmdate('c', $base + 48 * 3600);
@@ -89,17 +142,87 @@ function compute_next_schedule_iso(string $interval, ?int $fromTs = null): strin
     return gmdate('c', $base + 86400);
 }
 
+function sync_news_to_tracked_blogs_php(?PDO $pdo, ?string $targetSlug = null): array {
+    $integrations = get_integrations_config();
+    $fhKey = !empty($integrations['encryptedFinnhubKey']) ? decrypt_secret((string)$integrations['encryptedFinnhubKey']) : '';
+    $avKey = !empty($integrations['encryptedAlphaVantageKey']) ? decrypt_secret((string)$integrations['encryptedAlphaVantageKey']) : '';
+
+    $newsRes = fetch_live_market_and_news([
+        'finnhubKey' => $fhKey,
+        'alphaVantageKey' => $avKey,
+        'rssFeedUrls' => $integrations['rssFeedUrls'] ?? [],
+    ]);
+
+    if (!empty($newsRes['liveTokens'])) {
+        $integrations['tokens'] = array_merge($integrations['tokens'] ?? [], $newsRes['liveTokens']);
+        save_integrations_config($integrations);
+    }
+
+    $syncedCount = 0;
+    if ($pdo && !empty($newsRes['headlines'])) {
+        try {
+            if ($targetSlug !== null && trim($targetSlug) !== '') {
+                $stmt = $pdo->prepare('SELECT slug FROM `Blog` WHERE slug = ? LIMIT 1');
+                $stmt->execute([trim($targetSlug)]);
+            } else {
+                $stmt = $pdo->query('SELECT slug FROM `Blog` WHERE published = 1 ORDER BY featured DESC, createdAt DESC LIMIT 3');
+            }
+            $rows = $stmt->fetchAll() ?: [];
+            $primarySent = (string)($newsRes['headlines'][0]['sentiment'] ?? 'neutral');
+            $bannerSent = $primarySent === 'positive' ? 'bullish' : ($primarySent === 'caution' ? 'bearish' : 'executive');
+            foreach ($rows as $r) {
+                $bSlug = trim((string)($r['slug'] ?? ''));
+                if ($bSlug === '') continue;
+                save_blog_ext_meta($bSlug, [
+                    'newsUpdates' => array_slice($newsRes['headlines'], 0, 5),
+                    'sentiment' => $bannerSent,
+                ]);
+                $syncedCount++;
+            }
+        } catch (Throwable $e) {
+            error_log('[HostingerPHP] sync_news_to_tracked_blogs failed: ' . $e->getMessage());
+        }
+    }
+
+    return [
+        'syncedCount' => $syncedCount,
+        'headlinesCount' => count($newsRes['headlines'] ?? []),
+        'sourcesUsed' => $newsRes['sourcesUsed'] ?? [],
+        'updatedTokens' => $newsRes['liveTokens'] ?? [],
+    ];
+}
+
 function publish_topic_via_smart_ai(PDO $pdo, string $topic, string $category, string $instructions, string $publishMode, string $customImageUrl = '', bool $skipAiImage = false): array {
     $cfg = ai_get_config_record();
+    $integrations = get_integrations_config();
+    $newsContext = [];
+    if (!empty($integrations['enableNewsContextInAi'])) {
+        try {
+            $fhKey = !empty($integrations['encryptedFinnhubKey']) ? decrypt_secret((string)$integrations['encryptedFinnhubKey']) : '';
+            $avKey = !empty($integrations['encryptedAlphaVantageKey']) ? decrypt_secret((string)$integrations['encryptedAlphaVantageKey']) : '';
+            $fetched = fetch_live_market_and_news([
+                'finnhubKey' => $fhKey,
+                'alphaVantageKey' => $avKey,
+                'rssFeedUrls' => $integrations['rssFeedUrls'] ?? [],
+            ]);
+            $newsContext = $fetched['headlines'] ?? [];
+        } catch (Throwable) {
+            $newsContext = [];
+        }
+    }
+
     $recentTitles = get_recent_blog_titles($pdo, 20);
-    $gen = ai_generate_blog_with_smart_fallback($cfg, $topic, [], null, $recentTitles, $category, $instructions);
+    $gen = ai_generate_blog_with_smart_fallback($cfg, $topic, [], null, $recentTitles, $category, $instructions, $integrations['tokens'] ?? [], $newsContext);
     $draft = $gen['draft'];
+
+    $primarySent = (string)($newsContext[0]['sentiment'] ?? '');
+    $sentimentTheme = $primarySent === 'positive' ? 'bullish' : ($primarySent === 'caution' ? 'bearish' : 'executive');
 
     $image = trim($customImageUrl);
     $usedSvgCover = false;
     if ($image === '') {
         if ($skipAiImage) {
-            $image = build_themed_svg_cover_data_url((string)$draft['title'], (string)$draft['category']);
+            $image = build_themed_svg_cover_data_url((string)$draft['title'], (string)$draft['category'], $sentimentTheme);
             $usedSvgCover = true;
         } else {
             $cover = ai_generate_cover_with_smart_fallback($cfg, $draft['title'], $draft['category'], $draft['imagePrompt'] ?? '');
@@ -131,6 +254,13 @@ function publish_topic_via_smart_ai(PDO $pdo, string $topic, string $category, s
         $now,
         $now,
     ]);
+
+    if (!empty($newsContext)) {
+        save_blog_ext_meta($slug, [
+            'newsUpdates' => array_slice($newsContext, 0, 4),
+            'sentiment' => $sentimentTheme,
+        ]);
+    }
 
     if ($isPublished === 1) {
         trigger_hostinger_sync(false);
@@ -228,7 +358,7 @@ function process_due_blog_scheduler(?PDO $pdo, bool $forceOne = false): array {
                     );
                     $publishedItems[] = $saved;
                     $sched['lastRunAt'] = gmdate('c');
-                    $sched['nextRunAt'] = compute_next_schedule_iso((string)($sched['interval'] ?? '24h'), $nowTs);
+                    $sched['nextRunAt'] = compute_next_schedule_iso($sched, $nowTs);
                     $changed = true;
                 } catch (Throwable $e) {
                     error_log('[HostingerPHP] Recurring auto-post error: ' . $e->getMessage());
@@ -236,7 +366,20 @@ function process_due_blog_scheduler(?PDO $pdo, bool $forceOne = false): array {
             }
         }
     } elseif ($changed && !empty($sched['enabled'])) {
-        $sched['nextRunAt'] = compute_next_schedule_iso((string)($sched['interval'] ?? '24h'), $nowTs);
+        $sched['nextRunAt'] = compute_next_schedule_iso($sched, $nowTs);
+    }
+
+    if (($sched['hourlyNewsSync'] ?? true) !== false) {
+        $lastNewsTs = !empty($sched['lastNewsSyncAt']) ? strtotime((string)$sched['lastNewsSyncAt']) : 0;
+        if (!$lastNewsTs || ($nowTs - $lastNewsTs) >= 3600) {
+            try {
+                sync_news_to_tracked_blogs_php($pdo);
+                $sched['lastNewsSyncAt'] = gmdate('c');
+                $changed = true;
+            } catch (Throwable) {
+                // non-fatal
+            }
+        }
     }
 
     if ($changed) {
@@ -246,9 +389,346 @@ function process_due_blog_scheduler(?PDO $pdo, bool $forceOne = false): array {
     return ['published' => count($publishedItems), 'items' => $publishedItems, 'scheduler' => $sched];
 }
 
+function format_blog_row_payload(array $row): array {
+    $slug = (string)($row['slug'] ?? '');
+    $extMeta = get_blog_ext_meta($slug);
+    $paragraphs = array_values(array_filter(array_map('trim', explode("\n\n", (string)($row['content'] ?? '')))));
+    return [
+        'title' => $row['title'] ?: 'Article',
+        'category' => $row['category'] ?: 'Articles',
+        'author' => $row['authorName'] ?: 'Ditya Group',
+        'date' => safe_format_blog_date($row['createdAt'] ?? null),
+        'readTime' => $row['readTime'] ?: '5 min read',
+        'excerpt' => $row['excerpt'] ?: '',
+        'takeaways' => parse_takeaways_col($row['takeaways'] ?? ''),
+        'faqs' => is_array($extMeta['faqs'] ?? null) ? $extMeta['faqs'] : [],
+        'newsUpdates' => is_array($extMeta['newsUpdates'] ?? null) ? $extMeta['newsUpdates'] : [],
+        'published' => (bool)($row['published'] ?? false),
+        'featured' => (bool)($row['featured'] ?? false),
+        'image' => $row['image'] ?: '/images/hero-banner-clean.jpg',
+        'content' => $paragraphs,
+    ];
+}
+
+function find_blog_post_by_slug(?PDO $pdo, array $defaultPosts, string $requestedSlug, bool $allowDraft = false): ?array {
+    $cleanSlug = trim($requestedSlug);
+    if ($cleanSlug === '') return null;
+    if ($pdo) {
+        try {
+            $sql = $allowDraft
+                ? 'SELECT id, title, slug, excerpt, content, takeaways, image, category, readTime, authorName, published, featured, createdAt FROM `Blog` WHERE slug = ? LIMIT 1'
+                : 'SELECT id, title, slug, excerpt, content, takeaways, image, category, readTime, authorName, published, featured, createdAt FROM `Blog` WHERE slug = ? AND published = 1 LIMIT 1';
+            $st = $pdo->prepare($sql);
+            $st->execute([$cleanSlug]);
+            $row = $st->fetch();
+            if ($row) {
+                return format_blog_row_payload($row);
+            }
+        } catch (Throwable) {
+            // fallback cleanly to default posts
+        }
+    }
+    foreach ($defaultPosts as $p) {
+        $aliases = is_array($p['aliases'] ?? null) ? $p['aliases'] : [];
+        if (($p['slug'] ?? '') === $cleanSlug || in_array($cleanSlug, $aliases, true)) {
+            return [
+                'title' => $p['title'],
+                'category' => $p['category'],
+                'author' => $p['author'] ?? 'Ditya Group',
+                'date' => $p['date'] ?? 'Recently',
+                'readTime' => $p['readTime'] ?? '5 min read',
+                'excerpt' => $p['excerpt'] ?? '',
+                'image' => $p['image'] ?? '/images/hero-banner-clean.jpg',
+                'content' => $p['content'] ?? [],
+            ];
+        }
+    }
+    return null;
+}
+
 // =========================================================================
 // PUBLIC API ROUTES
 // =========================================================================
+
+if ($route === 'blog-shell' && $method === 'GET') {
+    $cleanSlug = rawurldecode(trim((string)($_GET['slug'] ?? ''), '/'));
+    $previewReq = (($_GET['preview'] ?? '') === 'true');
+    $isAdminPreview = false;
+    if ($previewReq) {
+        $tok = $_COOKIE[ADMIN_COOKIE_NAME] ?? '';
+        $isAdminPreview = $tok !== '' && (bool)verify_admin_jwt($tok);
+    }
+
+    $defaults = get_defaults_bundle();
+    $defaultPosts = is_array($defaults['BLOG_POSTS'] ?? null) ? $defaults['BLOG_POSTS'] : [];
+    $pdo = get_pdo();
+    $post = find_blog_post_by_slug($pdo, $defaultPosts, $cleanSlug, $isAdminPreview);
+
+    if (!$post) {
+        http_response_code(404);
+        header('Content-Type: text/html; charset=utf-8');
+        header('Cache-Control: no-store');
+        $notFoundHtml = __DIR__ . '/../404.html';
+        if (is_file($notFoundHtml)) {
+            readfile($notFoundHtml);
+        } else {
+            echo '<!DOCTYPE html><html><head><title>Article Not Found | Ditya Group Blog</title></head><body><h1>Article Not Found</h1><p><a href="/blog/">Back to All Articles</a></p></body></html>';
+        }
+        exit;
+    }
+
+    $templateCandidates = array_merge(
+        [__DIR__ . '/../blog/powerful-remedy-to-remove-negative-energy-and-attract-success-in-life/index.html'],
+        glob(__DIR__ . '/../blog/*/index.html') ?: []
+    );
+    $templateHtml = '';
+    foreach ($templateCandidates as $tpl) {
+        if (is_file($tpl)) {
+            $raw = file_get_contents($tpl);
+            if ($raw !== false && $raw !== '') {
+                $templateHtml = $raw;
+                break;
+            }
+        }
+    }
+    if ($templateHtml === '') {
+        http_response_code(404);
+        header('Content-Type: text/html; charset=utf-8');
+        echo '<!DOCTYPE html><html><head><title>Article Shell Unavailable | Ditya Group Blog</title></head><body><p><a href="/blog/">View Articles</a></p></body></html>';
+        exit;
+    }
+
+    $cfg = load_hostinger_config();
+    $siteUrl = rtrim((string)($cfg['SITE_URL'] ?: 'https://www.dityagroup.com'), '/');
+    $safeSlug = rawurlencode($cleanSlug);
+    $canonicalUrl = "{$siteUrl}/blog/{$safeSlug}/";
+    $rawTitle = trim((string)($post['title'] ?? 'Article')) ?: 'Article';
+    $rawDesc = trim((string)($post['excerpt'] ?? '')) ?: 'Insights on wealth, astrology, mathematics, and business from Ditya Group.';
+    $rawCategory = trim((string)($post['category'] ?? 'Articles')) ?: 'Articles';
+    $rawAuthor = trim((string)($post['author'] ?? 'Ditya Group')) ?: 'Ditya Group';
+    $rawDate = trim((string)($post['date'] ?? '')) ?: '';
+    $rawImg = trim((string)($post['image'] ?? '/images/hero-banner-clean.jpg')) ?: '/images/hero-banner-clean.jpg';
+    $ogImgPath = (str_starts_with($rawImg, 'data:') || str_starts_with($rawImg, '/api/admin/ai/image/'))
+        ? "/api/blogs/banner/{$safeSlug}"
+        : $rawImg;
+    $fullOgImg = (str_starts_with($ogImgPath, 'http://') || str_starts_with($ogImgPath, 'https://'))
+        ? $ogImgPath
+        : $siteUrl . (str_starts_with($ogImgPath, '/') ? '' : '/') . $ogImgPath;
+
+    $escTitle = htmlspecialchars($rawTitle, ENT_QUOTES, 'UTF-8');
+    $escDocTitle = htmlspecialchars("{$rawTitle} | Ditya Group Blog", ENT_QUOTES, 'UTF-8');
+    $escOgTitle = htmlspecialchars("{$rawTitle} | Ditya Group", ENT_QUOTES, 'UTF-8');
+    $escDesc = htmlspecialchars($rawDesc, ENT_QUOTES, 'UTF-8');
+    $escCanonical = htmlspecialchars($canonicalUrl, ENT_QUOTES, 'UTF-8');
+    $escImg = htmlspecialchars($fullOgImg, ENT_QUOTES, 'UTF-8');
+    $escCat = htmlspecialchars($rawCategory, ENT_QUOTES, 'UTF-8');
+    $escAuthor = htmlspecialchars($rawAuthor, ENT_QUOTES, 'UTF-8');
+    $escDate = htmlspecialchars($rawDate, ENT_QUOTES, 'UTF-8');
+
+    $replaceOnce = static function (string $html, string $pattern, string $replacement): string {
+        return preg_replace_callback($pattern, static fn() => $replacement, $html, 1) ?? $html;
+    };
+
+    $templateHtml = preg_replace('/<link rel="preload" as="image" href="\/images\/blog-crystal-salt\.jpg"[^>]*\/?>/i', '', $templateHtml, 1) ?? $templateHtml;
+    $templateHtml = $replaceOnce($templateHtml, '/<title>.*?<\/title>/is', "<title>{$escDocTitle}</title>");
+    $templateHtml = $replaceOnce($templateHtml, '/<meta name="description" content="[^"]*"\s*\/?>/i', "<meta name=\"description\" content=\"{$escDesc}\"/>");
+    $templateHtml = $replaceOnce($templateHtml, '/<link rel="canonical" href="[^"]*"\s*\/?>/i', "<link rel=\"canonical\" href=\"{$escCanonical}\"/>");
+    $templateHtml = $replaceOnce($templateHtml, '/<meta property="og:title" content="[^"]*"\s*\/?>/i', "<meta property=\"og:title\" content=\"{$escOgTitle}\"/>");
+    $templateHtml = $replaceOnce($templateHtml, '/<meta property="og:description" content="[^"]*"\s*\/?>/i', "<meta property=\"og:description\" content=\"{$escDesc}\"/>");
+    $templateHtml = $replaceOnce($templateHtml, '/<meta property="og:url" content="[^"]*"\s*\/?>/i', "<meta property=\"og:url\" content=\"{$escCanonical}\"/>");
+    $templateHtml = $replaceOnce($templateHtml, '/<meta property="og:image" content="[^"]*"\s*\/?>/i', "<meta property=\"og:image\" content=\"{$escImg}\"/>");
+    $templateHtml = $replaceOnce($templateHtml, '/<meta property="og:image:alt" content="[^"]*"\s*\/?>/i', "<meta property=\"og:image:alt\" content=\"{$escTitle}\"/>");
+    $templateHtml = $replaceOnce($templateHtml, '/<meta property="article:author" content="[^"]*"\s*\/?>/i', "<meta property=\"article:author\" content=\"{$escAuthor}\"/>");
+    $templateHtml = $replaceOnce($templateHtml, '/<meta property="article:section" content="[^"]*"\s*\/?>/i', "<meta property=\"article:section\" content=\"{$escCat}\"/>");
+    if ($escDate !== '') {
+        $templateHtml = $replaceOnce($templateHtml, '/<meta property="article:published_time" content="[^"]*"\s*\/?>/i', "<meta property=\"article:published_time\" content=\"{$escDate}\"/>");
+    }
+    $templateHtml = $replaceOnce($templateHtml, '/<meta name="twitter:title" content="[^"]*"\s*\/?>/i', "<meta name=\"twitter:title\" content=\"{$escOgTitle}\"/>");
+    $templateHtml = $replaceOnce($templateHtml, '/<meta name="twitter:description" content="[^"]*"\s*\/?>/i', "<meta name=\"twitter:description\" content=\"{$escDesc}\"/>");
+    $templateHtml = $replaceOnce($templateHtml, '/<meta name="twitter:image" content="[^"]*"\s*\/?>/i', "<meta name=\"twitter:image\" content=\"{$escImg}\"/>");
+
+    $blogPostingLd = json_encode([
+        '@context' => 'https://schema.org',
+        '@type' => 'BlogPosting',
+        'headline' => $rawTitle,
+        'description' => $rawDesc,
+        'image' => $fullOgImg,
+        'author' => ['@type' => 'Person', 'name' => $rawAuthor],
+        'publisher' => [
+            '@type' => 'Organization',
+            'name' => 'Ditya Group',
+            'logo' => ['@type' => 'ImageObject', 'url' => "{$siteUrl}/images/logo.png"],
+        ],
+        'datePublished' => $rawDate,
+        'articleSection' => $rawCategory,
+        'mainEntityOfPage' => ['@type' => 'WebPage', '@id' => "{$siteUrl}/blog/{$safeSlug}"],
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if ($blogPostingLd !== false) {
+        $templateHtml = $replaceOnce(
+            $templateHtml,
+            '/<script type="application\/ld\+json">\{"@context":"https:\/\/schema\.org","@type":"BlogPosting".*?<\/script>/is',
+            "<script type=\"application/ld+json\">{$blogPostingLd}</script>"
+        );
+    }
+
+    header('Content-Type: text/html; charset=utf-8');
+    header('Cache-Control: no-store, max-age=0');
+    echo $templateHtml;
+    exit;
+}
+
+if (($route === 'sitemap' || $route === 'sitemap.xml') && $method === 'GET') {
+    $cfg = load_hostinger_config();
+    $baseUrl = rtrim((string)($cfg['SITE_URL'] ?: 'https://www.dityagroup.com'), '/');
+    $nowIso = gmdate('c');
+    $defaults = get_defaults_bundle();
+    $defaultPosts = is_array($defaults['BLOG_POSTS'] ?? null) ? $defaults['BLOG_POSTS'] : [];
+
+    $urls = [];
+    $staticPaths = [
+        ['/', 'daily', '1.0'],
+        ['/global-business-network', 'weekly', '0.9'],
+        ['/services', 'weekly', '0.9'],
+        ['/ditya-astroverse', 'weekly', '0.8'],
+        ['/ditya-wealth-house', 'weekly', '0.8'],
+        ['/ditya-math-house', 'weekly', '0.8'],
+        ['/ditya-business-house', 'weekly', '0.8'],
+        ['/ditya-trading-house', 'weekly', '0.8'],
+        ['/ditya-tech-house', 'weekly', '0.8'],
+        ['/about-us', 'monthly', '0.8'],
+        ['/contact-us', 'monthly', '0.8'],
+        ['/blog', 'daily', '0.8'],
+        ['/privacy-policy', 'yearly', '0.3'],
+        ['/terms-and-conditions', 'yearly', '0.3'],
+    ];
+    foreach ($staticPaths as [$path, $freq, $prio]) {
+        $urls[] = ['loc' => $baseUrl . ($path === '/' ? '' : $path), 'lastmod' => $nowIso, 'freq' => $freq, 'prio' => $prio];
+    }
+
+    $seenSlugs = [];
+    $pdo = get_pdo();
+    if ($pdo) {
+        try {
+            $stmt = $pdo->query('SELECT slug, updatedAt, createdAt FROM `Blog` WHERE published = 1 ORDER BY featured DESC, createdAt DESC');
+            foreach ($stmt->fetchAll() ?: [] as $row) {
+                $s = trim((string)($row['slug'] ?? ''));
+                if ($s !== '' && !isset($seenSlugs[$s])) {
+                    $seenSlugs[$s] = true;
+                    $lm = format_iso_utc($row['updatedAt'] ?? ($row['createdAt'] ?? null)) ?: $nowIso;
+                    $urls[] = ['loc' => $baseUrl . '/blog/' . rawurlencode($s), 'lastmod' => $lm, 'freq' => 'weekly', 'prio' => '0.7'];
+                }
+            }
+            $systemSlugs = ['admin_security', 'header', 'footer', 'home', 'about', 'services', 'global-business-network', 'ditya-astroverse', 'ditya-wealth-house', 'ditya-math-house', 'ditya-business-house', 'ditya-trading-house', 'ditya-tech-house', 'contact-us', 'privacy-policy', 'terms-and-conditions'];
+            $pStmt = $pdo->query('SELECT slug, updatedAt FROM `PageContent`');
+            foreach ($pStmt->fetchAll() ?: [] as $cp) {
+                $cs = trim((string)($cp['slug'] ?? ''), '/');
+                if ($cs !== '' && !in_array($cs, $systemSlugs, true) && !str_starts_with($cs, 'admin') && !str_starts_with($cs, 'blog_ext_')) {
+                    $lm = format_iso_utc($cp['updatedAt'] ?? null) ?: $nowIso;
+                    $urls[] = ['loc' => $baseUrl . '/' . $cs, 'lastmod' => $lm, 'freq' => 'weekly', 'prio' => '0.7'];
+                }
+            }
+        } catch (Throwable) {
+            // fallback cleanly to defaults below
+        }
+    }
+    foreach ($defaultPosts as $bp) {
+        $s = trim((string)($bp['slug'] ?? ''));
+        if ($s !== '' && !isset($seenSlugs[$s])) {
+            $seenSlugs[$s] = true;
+            $urls[] = ['loc' => $baseUrl . '/blog/' . rawurlencode($s), 'lastmod' => $nowIso, 'freq' => 'monthly', 'prio' => '0.6'];
+        }
+    }
+
+    header('Content-Type: application/xml; charset=utf-8');
+    header('Cache-Control: public, max-age=300');
+    echo "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n";
+    foreach ($urls as $u) {
+        $loc = htmlspecialchars($u['loc'], ENT_XML1 | ENT_QUOTES, 'UTF-8');
+        $lm = htmlspecialchars($u['lastmod'], ENT_XML1 | ENT_QUOTES, 'UTF-8');
+        echo "  <url><loc>{$loc}</loc><lastmod>{$lm}</lastmod><changefreq>{$u['freq']}</changefreq><priority>{$u['prio']}</priority></url>\n";
+    }
+    echo "</urlset>\n";
+    exit;
+}
+
+if (str_starts_with($route, 'blogs/banner/') && $method === 'GET') {
+    $slugRaw = trim(substr($route, strlen('blogs/banner/')), '/');
+    $cleanSlug = rawurldecode($slugRaw);
+    $forceSvg = (($_GET['fallback'] ?? '') === 'svg');
+    $reqSentiment = trim((string)($_GET['sentiment'] ?? ''));
+    $defaults = get_defaults_bundle();
+    $defaultPosts = is_array($defaults['BLOG_POSTS'] ?? null) ? $defaults['BLOG_POSTS'] : [];
+
+    $postTitle = '';
+    $postCat = 'Ditya Group';
+    $postImg = '';
+    $pdo = get_pdo();
+    if ($pdo && $cleanSlug !== '') {
+        try {
+            $st = $pdo->prepare('SELECT title, category, image FROM `Blog` WHERE slug = ? LIMIT 1');
+            $st->execute([$cleanSlug]);
+            $row = $st->fetch();
+            if ($row) {
+                $postTitle = (string)($row['title'] ?? '');
+                $postCat = (string)($row['category'] ?? 'Ditya Group');
+                $postImg = trim((string)($row['image'] ?? ''));
+            }
+        } catch (Throwable) {
+            // fallback
+        }
+    }
+    if ($postTitle === '' && $cleanSlug !== '') {
+        foreach ($defaultPosts as $dp) {
+            if (($dp['slug'] ?? '') === $cleanSlug) {
+                $postTitle = (string)($dp['title'] ?? '');
+                $postCat = (string)($dp['category'] ?? 'Ditya Group');
+                $postImg = trim((string)($dp['image'] ?? ''));
+                break;
+            }
+        }
+    }
+
+    $extMeta = $cleanSlug !== '' ? get_blog_ext_meta($cleanSlug) : [];
+    $sentiment = in_array($reqSentiment, ['bullish', 'bearish', 'neutral', 'executive'], true)
+        ? $reqSentiment
+        : (in_array((string)($extMeta['sentiment'] ?? ''), ['bullish', 'bearish', 'neutral', 'executive'], true) ? (string)$extMeta['sentiment'] : 'executive');
+
+    if (!$forceSvg && $postImg !== '') {
+        if (preg_match('/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/s', $postImg, $m)) {
+            $bytes = base64_decode($m[2], true);
+            if ($bytes !== false) {
+                header('Content-Type: ' . $m[1]);
+                header('Cache-Control: public, max-age=3600');
+                echo $bytes;
+                exit;
+            }
+        }
+        if (str_starts_with($postImg, '/api/admin/ai/image/')) {
+            $imgId = preg_replace('/[^a-zA-Z0-9_-]/', '', substr($postImg, strlen('/api/admin/ai/image/')));
+            $imgRow = $imgId !== '' ? get_page_content_row(AI_IMAGE_PREFIX . $imgId) : null;
+            if ($imgRow && !empty($imgRow['data'])) {
+                $rec = json_decode($imgRow['data'], true);
+                $bytes = !empty($rec['base64']) ? base64_decode((string)$rec['base64'], true) : false;
+                if ($bytes !== false) {
+                    header('Content-Type: ' . ($rec['mimeType'] ?? 'image/png'));
+                    header('Cache-Control: public, max-age=3600');
+                    echo $bytes;
+                    exit;
+                }
+            }
+        }
+        if (str_starts_with($postImg, '/') || str_starts_with($postImg, 'http://') || str_starts_with($postImg, 'https://')) {
+            header('Location: ' . $postImg, true, 302);
+            exit;
+        }
+    }
+
+    $fallbackTitle = $postTitle ?: ucwords(str_replace('-', ' ', $cleanSlug ?: 'Ditya Group Briefing'));
+    header('Content-Type: image/svg+xml; charset=utf-8');
+    header('Cache-Control: public, max-age=3600');
+    echo build_themed_svg_raw($fallbackTitle, $postCat, $sentiment);
+    exit;
+}
 
 if ($route === 'cron/publish-scheduled' && ($method === 'GET' || $method === 'POST')) {
     $pdo = get_pdo();
@@ -271,6 +751,12 @@ if ($route === 'blogs' && $method === 'GET') {
     $defaultPosts = is_array($defaults['BLOG_POSTS'] ?? null) ? $defaults['BLOG_POSTS'] : [];
     $requestedSlug = trim((string)($_GET['slug'] ?? ''));
     $limit = max(0, (int)($_GET['limit'] ?? 0));
+    $previewReq = (($_GET['preview'] ?? '') === 'true');
+    $isAdminPreview = false;
+    if ($previewReq) {
+        $tok = $_COOKIE[ADMIN_COOKIE_NAME] ?? '';
+        $isAdminPreview = $tok !== '' && (bool)verify_admin_jwt($tok);
+    }
 
     $pdo = get_pdo();
     // Lightweight opportunistic check for overdue scheduled posts (no-op if none due)
@@ -304,43 +790,7 @@ if ($route === 'blogs' && $method === 'GET') {
     }
 
     if ($requestedSlug !== '') {
-        $post = null;
-        foreach ($dbPosts as $row) {
-            if (($row['slug'] ?? '') === $requestedSlug) {
-                $paragraphs = array_values(array_filter(array_map('trim', explode("\n\n", (string)($row['content'] ?? '')))));
-                $post = [
-                    'title' => $row['title'] ?: 'Article',
-                    'category' => $row['category'] ?: 'Articles',
-                    'author' => $row['authorName'] ?: 'Ditya Group',
-                    'date' => safe_format_blog_date($row['createdAt'] ?? null),
-                    'readTime' => $row['readTime'] ?: '5 min read',
-                    'excerpt' => $row['excerpt'] ?: '',
-                    'takeaways' => parse_takeaways_col($row['takeaways'] ?? ''),
-                    'featured' => (bool)($row['featured'] ?? false),
-                    'image' => $row['image'] ?: '/images/hero-banner-clean.jpg',
-                    'content' => $paragraphs,
-                ];
-                break;
-            }
-        }
-        if (!$post) {
-            foreach ($defaultPosts as $p) {
-                $aliases = is_array($p['aliases'] ?? null) ? $p['aliases'] : [];
-                if (($p['slug'] ?? '') === $requestedSlug || in_array($requestedSlug, $aliases, true)) {
-                    $post = [
-                        'title' => $p['title'],
-                        'category' => $p['category'],
-                        'author' => $p['author'] ?? 'Ditya Group',
-                        'date' => $p['date'] ?? 'Recently',
-                        'readTime' => $p['readTime'] ?? '5 min read',
-                        'excerpt' => $p['excerpt'] ?? '',
-                        'image' => $p['image'] ?? '/images/hero-banner-clean.jpg',
-                        'content' => $p['content'] ?? [],
-                    ];
-                    break;
-                }
-            }
-        }
+        $post = find_blog_post_by_slug($pdo, $defaultPosts, $requestedSlug, $isAdminPreview);
         if (!$post) {
             json_response(['success' => false, 'message' => 'Article not found.'], 404);
         }
@@ -753,17 +1203,20 @@ if ($route === 'admin/blogs') {
 
     if ($method === 'POST') {
         $body = read_json_body();
-        $title = strip_md(trim((string)($body['title'] ?? '')));
+        $integrations = get_integrations_config();
+        $tokens = is_array($integrations['tokens'] ?? null) ? $integrations['tokens'] : [];
+        $title = interpolate_blog_tokens(strip_md(trim((string)($body['title'] ?? ''))), $tokens);
         $rawSlug = strtolower(trim((string)($body['slug'] ?? '')));
-        $excerpt = strip_md(trim((string)($body['excerpt'] ?? '')));
-        $content = strip_md(trim((string)($body['content'] ?? '')));
+        $excerpt = interpolate_blog_tokens(strip_md(trim((string)($body['excerpt'] ?? ''))), $tokens);
+        $content = interpolate_blog_tokens(strip_md(trim((string)($body['content'] ?? ''))), $tokens);
         $category = trim((string)($body['category'] ?? '')) ?: 'Ditya Astroverse';
         $readTime = trim((string)($body['readTime'] ?? '')) ?: '5 min read';
         $authorName = trim((string)($body['authorName'] ?? '')) ?: 'Ditya Divine Code Team';
         $image = trim((string)($body['image'] ?? '')) ?: build_themed_svg_cover_data_url($title ?: 'Ditya Group', $category);
         $published = array_key_exists('published', $body) ? (!empty($body['published']) ? 1 : 0) : 1;
         $featured = !empty($body['featured']) ? 1 : 0;
-        $takeawaysJson = encode_takeaways_col($body['takeaways'] ?? []);
+        $takeawaysArr = array_map(fn($t) => interpolate_blog_tokens((string)$t, $tokens), parse_takeaways_col($body['takeaways'] ?? []));
+        $takeawaysJson = encode_takeaways_col($takeawaysArr);
         $autoDedupe = !empty($body['autoDedupeSlug']);
 
         if ($title === '' || $rawSlug === '' || $content === '') {
@@ -786,6 +1239,14 @@ if ($route === 'admin/blogs') {
         $stmt = $pdo->prepare('INSERT INTO `Blog` (id, title, slug, excerpt, content, takeaways, image, category, readTime, authorName, authorRole, published, featured, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
         $stmt->execute([$id, $title, $slug, $excerpt, $content, $takeawaysJson, $image, $category, $readTime, $authorName, 'Ditya Group Editorial', $published, $featured, $now, $now]);
 
+        if (is_array($body['faqs'] ?? null) || is_array($body['newsUpdates'] ?? null) || is_string($body['sentiment'] ?? null)) {
+            $extPatch = [];
+            if (is_array($body['faqs'] ?? null)) $extPatch['faqs'] = $body['faqs'];
+            if (is_array($body['newsUpdates'] ?? null)) $extPatch['newsUpdates'] = $body['newsUpdates'];
+            if (is_string($body['sentiment'] ?? null)) $extPatch['sentiment'] = $body['sentiment'];
+            save_blog_ext_meta($slug, $extPatch);
+        }
+
         if ($published === 1) {
             trigger_hostinger_sync(false);
         }
@@ -799,10 +1260,12 @@ if ($route === 'admin/blogs') {
     if ($method === 'PUT') {
         $body = read_json_body();
         $id = trim((string)($body['id'] ?? ''));
-        $title = strip_md(trim((string)($body['title'] ?? '')));
+        $integrations = get_integrations_config();
+        $tokens = is_array($integrations['tokens'] ?? null) ? $integrations['tokens'] : [];
+        $title = interpolate_blog_tokens(strip_md(trim((string)($body['title'] ?? ''))), $tokens);
         $slug = strtolower(trim((string)($body['slug'] ?? '')));
-        $excerpt = strip_md(trim((string)($body['excerpt'] ?? '')));
-        $content = strip_md(trim((string)($body['content'] ?? '')));
+        $excerpt = interpolate_blog_tokens(strip_md(trim((string)($body['excerpt'] ?? ''))), $tokens);
+        $content = interpolate_blog_tokens(strip_md(trim((string)($body['content'] ?? ''))), $tokens);
         $category = trim((string)($body['category'] ?? '')) ?: 'Ditya Astroverse';
         $readTime = trim((string)($body['readTime'] ?? '')) ?: '5 min read';
         $authorName = trim((string)($body['authorName'] ?? '')) ?: 'Ditya Divine Code Team';
@@ -810,7 +1273,9 @@ if ($route === 'admin/blogs') {
         $published = array_key_exists('published', $body) ? ($body['published'] ? 1 : 0) : 1;
         $featured = array_key_exists('featured', $body) ? ($body['featured'] ? 1 : 0) : null;
         $hasTakeaways = array_key_exists('takeaways', $body);
-        $takeawaysJson = $hasTakeaways ? encode_takeaways_col($body['takeaways']) : null;
+        $takeawaysJson = $hasTakeaways
+            ? encode_takeaways_col(array_map(fn($t) => interpolate_blog_tokens((string)$t, $tokens), parse_takeaways_col($body['takeaways'])))
+            : null;
 
         if ($id === '' || $title === '' || $slug === '' || $content === '') {
             json_response(['success' => false, 'message' => 'ID, title, slug, and content are required'], 400);
@@ -832,6 +1297,14 @@ if ($route === 'admin/blogs') {
         } else {
             $stmt = $pdo->prepare('UPDATE `Blog` SET title = ?, slug = ?, excerpt = ?, content = ?, category = ?, readTime = ?, authorName = ?, image = ?, published = ?, updatedAt = ? WHERE id = ?');
             $stmt->execute([$title, $slug, $excerpt, $content, $category, $readTime, $authorName, $image, $published, $now, $id]);
+        }
+
+        if (is_array($body['faqs'] ?? null) || is_array($body['newsUpdates'] ?? null) || is_string($body['sentiment'] ?? null)) {
+            $extPatch = [];
+            if (is_array($body['faqs'] ?? null)) $extPatch['faqs'] = $body['faqs'];
+            if (is_array($body['newsUpdates'] ?? null)) $extPatch['newsUpdates'] = $body['newsUpdates'];
+            if (is_string($body['sentiment'] ?? null)) $extPatch['sentiment'] = $body['sentiment'];
+            save_blog_ext_meta($slug, $extPatch);
         }
 
         trigger_hostinger_sync(false);
@@ -887,6 +1360,7 @@ if ($route === 'admin/blogs') {
             $stmt = $pdo->prepare('DELETE FROM `Blog` WHERE slug = ?');
             $stmt->execute([$slug]);
         }
+        if ($slug !== '') delete_blog_ext_meta($slug);
         trigger_hostinger_sync(false);
         json_response(['success' => true, 'message' => 'Article deleted successfully']);
     }
@@ -1665,8 +2139,9 @@ if ($route === 'admin/ai/one-click' && $method === 'POST') {
 
     if ($mode === 'preview') {
         $cfg = ai_get_config_record();
+        $integrations = get_integrations_config();
         $recentTitles = get_recent_blog_titles($pdo, 20);
-        $gen = ai_generate_blog_with_smart_fallback($cfg, $topic, [], null, $recentTitles, $category, $instructions);
+        $gen = ai_generate_blog_with_smart_fallback($cfg, $topic, [], null, $recentTitles, $category, $instructions, $integrations['tokens'] ?? []);
         $draft = $gen['draft'];
         $image = $customImage;
         $usedSvgCover = false;
@@ -1710,7 +2185,7 @@ if ($route === 'admin/ai/one-click' && $method === 'POST') {
 // 14. AI Q&A Studio (/api/admin/ai/qa)
 if ($route === 'admin/ai/qa' && $method === 'POST') {
     $body = read_json_body();
-    $action = (string)($body['action'] ?? '');
+    $action = (string)($body['action'] ?? ($cmsAliasAction ?: ''));
     $cfg = ai_get_config_record();
 
     if ($action === 'questions') {
@@ -1760,10 +2235,16 @@ if ($route === 'admin/ai/qa' && $method === 'POST') {
             }
         }
         $sections[] = "Need personalized 1-on-1 clarity around {$cleanSubject}? Contact our senior advisory team at groupditya@gmail.com to book your private consultation.";
-        $content = implode("\n\n", $sections);
+        $integrations = get_integrations_config();
+        $tokens = is_array($integrations['tokens'] ?? null) ? $integrations['tokens'] : [];
+        $content = interpolate_blog_tokens(implode("\n\n", $sections), $tokens);
         $words = str_word_count($content);
         $readTime = max(3, min(15, (int)round($words / 180) ?: 5)) . ' min read';
-        $excerpt = "Practical client questions and clear answers on {$cleanSubject} curated into a single actionable guide by Ditya Group.";
+        $excerpt = interpolate_blog_tokens("Practical client questions and clear answers on {$cleanSubject} curated into a single actionable guide by Ditya Group.", $tokens);
+        $faqs = array_map(fn($qa) => [
+            'question' => interpolate_blog_tokens(strip_md((string)($qa['question'] ?? '')), $tokens),
+            'answer' => interpolate_blog_tokens(trim(strip_md((string)($qa['shortAnswer'] ?? '')) . "\n\n" . strip_md((string)($qa['detailedAnswer'] ?? ''))), $tokens),
+        ], $qaItems);
 
         $image = $customImage;
         if ($image === '') {
@@ -1785,6 +2266,7 @@ if ($route === 'admin/ai/qa' && $method === 'POST') {
                     'authorName' => 'Ditya Group Editorial',
                     'excerpt' => $excerpt,
                     'takeaways' => $takeaways,
+                    'faqs' => $faqs,
                     'content' => $content,
                     'image' => $image,
                     'published' => false,
@@ -1798,12 +2280,13 @@ if ($route === 'admin/ai/qa' && $method === 'POST') {
         $isPub = $publishMode === 'draft' ? 0 : 1;
         $stmt = $pdo->prepare('INSERT INTO `Blog` (id, title, slug, excerpt, content, takeaways, image, category, readTime, authorName, authorRole, published, featured, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)');
         $stmt->execute([$id, $title, $slug, $excerpt, $content, encode_takeaways_col($takeaways), $image, $category, $readTime, 'Ditya Group Editorial', 'Ditya Group Editorial', $isPub, $now, $now]);
+        save_blog_ext_meta($slug, ['faqs' => $faqs]);
         if ($isPub === 1) trigger_hostinger_sync(false);
 
         json_response([
             'success' => true,
             'message' => $isPub === 1 ? "Q&A Guide published live to /blog/{$slug}!" : 'Q&A Guide saved to Drafts.',
-            'data' => ['id' => $id, 'title' => $title, 'slug' => $slug, 'published' => $isPub === 1, 'image' => $image, 'takeaways' => $takeaways],
+            'data' => ['id' => $id, 'title' => $title, 'slug' => $slug, 'published' => $isPub === 1, 'image' => $image, 'takeaways' => $takeaways, 'faqs' => $faqs],
         ]);
     }
 
@@ -1820,9 +2303,18 @@ if ($route === 'admin/blogs/scheduler') {
         $body = read_json_body();
         $cur = get_blog_scheduler_config();
         $enabled = array_key_exists('enabled', $body) ? (bool)$body['enabled'] : (bool)$cur['enabled'];
-        $interval = in_array((string)($body['interval'] ?? ''), ['6h', '12h', '24h', '48h', 'daily_9am'], true)
+        $interval = in_array((string)($body['interval'] ?? ''), ['6h', '12h', '24h', '48h', 'daily_9am', 'custom'], true)
             ? (string)$body['interval']
             : (string)$cur['interval'];
+        $scheduleMode = (($body['scheduleMode'] ?? ($cur['scheduleMode'] ?? 'interval')) === 'daily_times') ? 'daily_times' : 'interval';
+        $rawMins = (int)($body['intervalMinutes'] ?? ($cur['intervalMinutes'] ?? 1440));
+        $intervalMinutes = max(5, min(10080, $rawMins > 0 ? $rawMins : 1440));
+        $dailyTimesRaw = is_array($body['dailyTimes'] ?? null) ? $body['dailyTimes'] : ($cur['dailyTimes'] ?? ['09:00']);
+        $dailyTimes = array_values(array_filter(array_map('trim', $dailyTimesRaw), fn($t) => (bool)preg_match('/^\d{1,2}:\d{2}$/', $t)));
+        if (empty($dailyTimes)) $dailyTimes = ['09:00'];
+        $tzMins = max(-720, min(840, (int)($body['timezoneOffsetMinutes'] ?? ($cur['timezoneOffsetMinutes'] ?? 330))));
+        $hourlyNewsSync = array_key_exists('hourlyNewsSync', $body) ? (bool)$body['hourlyNewsSync'] : (($cur['hourlyNewsSync'] ?? true) !== false);
+
         $defaultCategory = trim((string)($body['defaultCategory'] ?? '')) ?: (string)$cur['defaultCategory'];
         $publishMode = (($body['publishMode'] ?? $cur['publishMode']) === 'draft') ? 'draft' : 'publish';
         $pool = is_array($body['autoTopicsPool'] ?? null)
@@ -1832,11 +2324,16 @@ if ($route === 'admin/blogs/scheduler') {
 
         $cur['enabled'] = $enabled;
         $cur['interval'] = $interval;
+        $cur['scheduleMode'] = $scheduleMode;
+        $cur['intervalMinutes'] = $intervalMinutes;
+        $cur['dailyTimes'] = $dailyTimes;
+        $cur['timezoneOffsetMinutes'] = $tzMins;
+        $cur['hourlyNewsSync'] = $hourlyNewsSync;
         $cur['defaultCategory'] = $defaultCategory;
         $cur['publishMode'] = $publishMode;
         if (!empty($pool)) $cur['autoTopicsPool'] = $pool;
         $cur['queue'] = $queue;
-        $cur['nextRunAt'] = $enabled ? compute_next_schedule_iso($interval) : null;
+        $cur['nextRunAt'] = $enabled ? compute_next_schedule_iso($cur) : null;
 
         $saved = save_blog_scheduler_config($cur);
         json_response(['success' => true, 'message' => 'Auto-post schedule updated successfully.', 'data' => $saved]);
@@ -1884,6 +2381,81 @@ if ($route === 'admin/blogs/scheduler') {
 
         json_response(['success' => false, 'message' => 'Unsupported scheduler action.'], 400);
     }
+}
+
+// 16. Admin AI Market Providers & Dynamic {{Tokens}} (/api/admin/ai/integrations)
+if ($route === 'admin/ai/integrations') {
+    if ($method === 'GET') {
+        json_response(['success' => true, 'data' => get_public_integrations_config()]);
+    }
+    if ($method === 'POST') {
+        $body = read_json_body();
+        $cur = get_integrations_config();
+
+        if (!empty($body['clearFinnhub'])) {
+            unset($cur['encryptedFinnhubKey'], $cur['finnhubKeyHint']);
+        } elseif (!empty($body['finnhubApiKey']) && is_string($body['finnhubApiKey'])) {
+            $k = trim($body['finnhubApiKey']);
+            if ($k !== '') {
+                $cur['encryptedFinnhubKey'] = encrypt_secret($k);
+                $cur['finnhubKeyHint'] = mask_api_key($k);
+            }
+        }
+
+        if (!empty($body['clearAlphaVantage'])) {
+            unset($cur['encryptedAlphaVantageKey'], $cur['alphaVantageKeyHint']);
+        } elseif (!empty($body['alphaVantageApiKey']) && is_string($body['alphaVantageApiKey'])) {
+            $k = trim($body['alphaVantageApiKey']);
+            if ($k !== '') {
+                $cur['encryptedAlphaVantageKey'] = encrypt_secret($k);
+                $cur['alphaVantageKeyHint'] = mask_api_key($k);
+            }
+        }
+
+        if (is_array($body['rssFeedUrls'] ?? null)) {
+            $feeds = array_values(array_filter(array_map('trim', $body['rssFeedUrls'])));
+            if (!empty($feeds)) $cur['rssFeedUrls'] = $feeds;
+        }
+        if (array_key_exists('enableNewsContextInAi', $body)) {
+            $cur['enableNewsContextInAi'] = (bool)$body['enableNewsContextInAi'];
+        }
+        if (is_array($body['tokens'] ?? null)) {
+            $cleanTokens = [];
+            foreach ($body['tokens'] as $k => $v) {
+                $ck = strtolower(trim((string)preg_replace('/[^a-zA-Z0-9_.-]/', '_', (string)$k)));
+                if ($ck !== '' && $v !== null) {
+                    $cleanTokens[$ck] = trim((string)$v);
+                }
+            }
+            $cur['tokens'] = $cleanTokens;
+        }
+
+        save_integrations_config($cur);
+        json_response([
+            'success' => true,
+            'message' => 'Market providers, RSS feeds, and dynamic {{tokens}} saved!',
+            'data' => get_public_integrations_config(),
+        ]);
+    }
+}
+
+// 17. Admin Live Market & RSS News Wire Sync (/api/admin/blogs/sync-news)
+if ($route === 'admin/blogs/sync-news' && $method === 'POST') {
+    $pdo = get_pdo();
+    $body = read_json_body();
+    $targetSlug = !empty($body['slug']) ? trim((string)$body['slug']) : null;
+    $res = sync_news_to_tracked_blogs_php($pdo, $targetSlug);
+
+    $sched = get_blog_scheduler_config();
+    $sched['lastNewsSyncAt'] = gmdate('c');
+    save_blog_scheduler_config($sched);
+
+    $sourcesLabel = !empty($res['sourcesUsed']) ? implode(', ', $res['sourcesUsed']) : 'RSS';
+    json_response([
+        'success' => true,
+        'message' => "Synced {$res['headlinesCount']} headlines ({$sourcesLabel}) across {$res['syncedCount']} tracked post(s).",
+        'data' => $res,
+    ]);
 }
 
 json_response(['success' => false, 'message' => 'API endpoint not found.'], 404);

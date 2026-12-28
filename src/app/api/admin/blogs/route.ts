@@ -7,6 +7,8 @@ import { BLOG_POSTS } from '@/lib/blogData';
 import { invalidateBlogCache, parseTakeawaysColumn } from '@/lib/getBlogs';
 import { triggerHostingerDeploy } from '@/lib/hostingerSync';
 import { deduplicateBlogSlug, encodeTakeaways } from '@/lib/blogAiServer';
+import { deleteBlogExtendedMeta, getIntegrationsConfig, saveBlogExtendedMeta } from '@/lib/aiStorage';
+import { interpolateBlogTokens } from '@/lib/aiClient';
 
 async function checkAdminAuth() {
   const cookieStore = await cookies();
@@ -105,13 +107,21 @@ export async function POST(req: NextRequest) {
       ? await deduplicateBlogSlug(String(slug))
       : String(slug).trim().toLowerCase();
 
+    const integrations = await getIntegrationsConfig();
+    const cleanTitle = interpolateBlogTokens(title.trim(), integrations.tokens);
+    const cleanExcerpt = interpolateBlogTokens(excerpt?.trim() || '', integrations.tokens);
+    const cleanContent = interpolateBlogTokens(content.trim(), integrations.tokens);
+    const cleanTakeaways = Array.isArray(takeaways)
+      ? takeaways.map((t: unknown) => interpolateBlogTokens(String(t || ''), integrations.tokens))
+      : takeaways;
+
     const created = await prisma.blog.create({
       data: {
-        title: title.trim(),
+        title: cleanTitle,
         slug: finalSlug,
-        excerpt: excerpt?.trim() || '',
-        content: content.trim(),
-        takeaways: encodeTakeaways(takeaways),
+        excerpt: cleanExcerpt,
+        content: cleanContent,
+        takeaways: encodeTakeaways(cleanTakeaways),
         category: category?.trim() || 'Ditya Astroverse',
         readTime: readTime?.trim() || '5 min read',
         authorName: authorName?.trim() || 'Ditya Divine Code Team',
@@ -120,6 +130,14 @@ export async function POST(req: NextRequest) {
         featured: Boolean(featured),
       },
     });
+
+    if (Array.isArray(body.faqs) || Array.isArray(body.newsUpdates) || typeof body.sentiment === 'string') {
+      await saveBlogExtendedMeta(created.slug, {
+        ...(Array.isArray(body.faqs) ? { faqs: body.faqs } : {}),
+        ...(Array.isArray(body.newsUpdates) ? { newsUpdates: body.newsUpdates } : {}),
+        ...(typeof body.sentiment === 'string' ? { sentiment: body.sentiment as 'bullish' | 'bearish' | 'neutral' | 'executive' } : {}),
+      }).catch(() => {});
+    }
 
     invalidateBlogCache(created.slug);
     try {
@@ -155,14 +173,23 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ success: false, message: 'ID, title, slug, and content are required' }, { status: 400 });
     }
 
+    const integrations = await getIntegrationsConfig();
+    const cleanTitle = interpolateBlogTokens(title.trim(), integrations.tokens);
+    const cleanExcerpt = interpolateBlogTokens(excerpt?.trim() || '', integrations.tokens);
+    const cleanContent = interpolateBlogTokens(content.trim(), integrations.tokens);
+    const cleanTakeaways =
+      takeaways !== undefined && Array.isArray(takeaways)
+        ? takeaways.map((t: unknown) => interpolateBlogTokens(String(t || ''), integrations.tokens))
+        : takeaways;
+
     const updated = await prisma.blog.update({
       where: { id },
       data: {
-        title: title.trim(),
+        title: cleanTitle,
         slug: slug.trim().toLowerCase(),
-        excerpt: excerpt?.trim() || '',
-        content: content.trim(),
-        ...(takeaways !== undefined ? { takeaways: encodeTakeaways(takeaways) } : {}),
+        excerpt: cleanExcerpt,
+        content: cleanContent,
+        ...(takeaways !== undefined ? { takeaways: encodeTakeaways(cleanTakeaways) } : {}),
         category: category?.trim() || 'Ditya Astroverse',
         readTime: readTime?.trim() || '5 min read',
         authorName: authorName?.trim() || 'Ditya Divine Code Team',
@@ -171,6 +198,14 @@ export async function PUT(req: NextRequest) {
         ...(featured !== undefined ? { featured: Boolean(featured) } : {}),
       },
     });
+
+    if (Array.isArray(body.faqs) || Array.isArray(body.newsUpdates) || typeof body.sentiment === 'string') {
+      await saveBlogExtendedMeta(updated.slug, {
+        ...(Array.isArray(body.faqs) ? { faqs: body.faqs } : {}),
+        ...(Array.isArray(body.newsUpdates) ? { newsUpdates: body.newsUpdates } : {}),
+        ...(typeof body.sentiment === 'string' ? { sentiment: body.sentiment as 'bullish' | 'bearish' | 'neutral' | 'executive' } : {}),
+      }).catch(() => {});
+    }
 
     invalidateBlogCache(updated.slug);
     try {
@@ -230,6 +265,7 @@ export async function DELETE(req: NextRequest) {
       where: { id: existing.id },
     });
 
+    await deleteBlogExtendedMeta(deleted.slug).catch(() => {});
     invalidateBlogCache(deleted.slug);
     try {
       revalidatePath('/');

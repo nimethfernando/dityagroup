@@ -3,16 +3,22 @@ import { prisma } from './prisma';
 import { invalidateBlogCache } from './getBlogs';
 import { triggerHostingerDeploy } from './hostingerSync';
 import {
+  BlogNewsUpdateItem,
   BlogSchedulerConfig,
+  decryptSecret,
   getAIConfig,
   getBlogSchedulerConfig,
+  getIntegrationsConfig,
+  saveBlogExtendedMeta,
   saveBlogSchedulerConfig,
+  saveIntegrationsConfig,
 } from './aiStorage';
 import {
   buildThemedSvgCoverDataUrl,
   generateBlogWithSmartFallback,
   generateCoverWithSmartFallback,
 } from './aiClient';
+import { fetchLiveMarketAndNews } from './marketNews';
 
 export async function getRecentBlogTitles(limit = 20): Promise<string[]> {
   if (!process.env.DATABASE_URL) return [];
@@ -77,7 +83,54 @@ export function encodeTakeaways(raw: unknown): string {
   return '[]';
 }
 
-export function computeNextScheduleIso(interval: string, fromMs = Date.now()): string {
+export function computeNextScheduleIso(
+  cfgOrInterval: string | Partial<BlogSchedulerConfig>,
+  fromMs = Date.now()
+): string {
+  if (typeof cfgOrInterval === 'object' && cfgOrInterval) {
+    const mode = cfgOrInterval.scheduleMode;
+    if (mode === 'daily_times' && Array.isArray(cfgOrInterval.dailyTimes) && cfgOrInterval.dailyTimes.length > 0) {
+      const offsetMins =
+        typeof cfgOrInterval.timezoneOffsetMinutes === 'number'
+          ? cfgOrInterval.timezoneOffsetMinutes
+          : 330;
+      const offsetMs = offsetMins * 60 * 1000;
+      const localNow = new Date(fromMs + offsetMs);
+      let earliest = Infinity;
+
+      for (const rawTime of cfgOrInterval.dailyTimes) {
+        const m = String(rawTime || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+        if (!m) continue;
+        const hh = Math.min(23, Math.max(0, Number(m[1])));
+        const mm = Math.min(59, Math.max(0, Number(m[2])));
+        let candMs =
+          Date.UTC(
+            localNow.getUTCFullYear(),
+            localNow.getUTCMonth(),
+            localNow.getUTCDate(),
+            hh,
+            mm,
+            0,
+            0
+          ) - offsetMs;
+        if (candMs <= fromMs) {
+          candMs += 86400 * 1000;
+        }
+        if (candMs < earliest) earliest = candMs;
+      }
+      if (Number.isFinite(earliest)) {
+        return new Date(earliest).toISOString();
+      }
+    }
+
+    const customMins = Number(cfgOrInterval.intervalMinutes || 0);
+    if (customMins >= 5 && customMins <= 10080) {
+      return new Date(fromMs + customMins * 60 * 1000).toISOString();
+    }
+    cfgOrInterval = String(cfgOrInterval.interval || '24h');
+  }
+
+  const interval = String(cfgOrInterval || '24h');
   if (interval === '6h') return new Date(fromMs + 6 * 3600 * 1000).toISOString();
   if (interval === '12h') return new Date(fromMs + 12 * 3600 * 1000).toISOString();
   if (interval === '48h') return new Date(fromMs + 48 * 3600 * 1000).toISOString();
@@ -88,6 +141,75 @@ export function computeNextScheduleIso(interval: string, fromMs = Date.now()): s
     return next.toISOString();
   }
   return new Date(fromMs + 24 * 3600 * 1000).toISOString();
+}
+
+export async function syncNewsToTrackedBlogs(targetSlug?: string): Promise<{
+  syncedCount: number;
+  headlinesCount: number;
+  sourcesUsed: string[];
+  updatedTokens: Record<string, string>;
+}> {
+  const integrations = await getIntegrationsConfig(true);
+  const finnhubKey = integrations.encryptedFinnhubKey
+    ? decryptSecret(integrations.encryptedFinnhubKey)
+    : '';
+  const alphaVantageKey = integrations.encryptedAlphaVantageKey
+    ? decryptSecret(integrations.encryptedAlphaVantageKey)
+    : '';
+
+  const newsRes = await fetchLiveMarketAndNews({
+    finnhubKey,
+    alphaVantageKey,
+    rssFeedUrls: integrations.rssFeedUrls,
+  });
+
+  if (Object.keys(newsRes.liveTokens).length > 0) {
+    await saveIntegrationsConfig({
+      ...integrations,
+      tokens: {
+        ...integrations.tokens,
+        ...newsRes.liveTokens,
+      },
+    });
+  }
+
+  let syncedCount = 0;
+  if (process.env.DATABASE_URL && newsRes.headlines.length > 0) {
+    try {
+      const targetBlogs = targetSlug
+        ? await prisma.blog.findMany({ where: { slug: targetSlug }, take: 1 })
+        : await prisma.blog.findMany({
+            where: { published: true },
+            orderBy: [{ featured: 'desc' }, { createdAt: 'desc' }],
+            take: 3,
+          });
+
+      for (const b of targetBlogs) {
+        const primarySent = newsRes.headlines[0]?.sentiment;
+        const bannerSentiment =
+          primarySent === 'positive'
+            ? 'bullish'
+            : primarySent === 'caution'
+            ? 'bearish'
+            : 'executive';
+        await saveBlogExtendedMeta(b.slug, {
+          newsUpdates: newsRes.headlines.slice(0, 5),
+          sentiment: bannerSentiment,
+        });
+        invalidateBlogCache(b.slug);
+        syncedCount++;
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  return {
+    syncedCount,
+    headlinesCount: newsRes.headlines.length,
+    sourcesUsed: newsRes.sourcesUsed,
+    updatedTokens: newsRes.liveTokens,
+  };
 }
 
 export async function publishTopicWithSmartAI(params: {
@@ -108,6 +230,27 @@ export async function publishTopicWithSmartAI(params: {
   } = params;
 
   const config = await getAIConfig();
+  const integrations = await getIntegrationsConfig();
+  let newsContext: BlogNewsUpdateItem[] = [];
+  if (integrations.enableNewsContextInAi) {
+    try {
+      const fhKey = integrations.encryptedFinnhubKey
+        ? decryptSecret(integrations.encryptedFinnhubKey)
+        : '';
+      const avKey = integrations.encryptedAlphaVantageKey
+        ? decryptSecret(integrations.encryptedAlphaVantageKey)
+        : '';
+      const fetched = await fetchLiveMarketAndNews({
+        finnhubKey: fhKey,
+        alphaVantageKey: avKey,
+        rssFeedUrls: integrations.rssFeedUrls,
+      });
+      newsContext = fetched.headlines;
+    } catch {
+      newsContext = [];
+    }
+  }
+
   const recentTitles = await getRecentBlogTitles(20);
   const gen = await generateBlogWithSmartFallback({
     config,
@@ -115,13 +258,23 @@ export async function publishTopicWithSmartAI(params: {
     recentTitles,
     preferredCategory: category,
     instructions,
+    tokens: integrations.tokens,
+    newsContext,
   });
+
+  const primarySent = newsContext[0]?.sentiment;
+  const sentimentTheme =
+    primarySent === 'positive'
+      ? 'bullish'
+      : primarySent === 'caution'
+      ? 'bearish'
+      : 'executive';
 
   let finalImage = customImageUrl.trim();
   let usedSvgCover = false;
   if (!finalImage) {
     if (skipAiImage) {
-      finalImage = buildThemedSvgCoverDataUrl(gen.draft.title, gen.draft.category);
+      finalImage = buildThemedSvgCoverDataUrl(gen.draft.title, gen.draft.category, sentimentTheme);
       usedSvgCover = true;
     } else {
       const cov = await generateCoverWithSmartFallback({
@@ -153,6 +306,13 @@ export async function publishTopicWithSmartAI(params: {
       featured: false,
     },
   });
+
+  if (newsContext.length > 0) {
+    await saveBlogExtendedMeta(created.slug, {
+      newsUpdates: newsContext.slice(0, 4),
+      sentiment: sentimentTheme,
+    }).catch(() => {});
+  }
 
   if (isPublished) {
     invalidateBlogCache(created.slug);
@@ -240,12 +400,26 @@ export async function processDueBlogScheduler(forceOne = false): Promise<{
         });
         publishedItems.push(saved);
         sched.lastRunAt = new Date().toISOString();
-        sched.nextRunAt = computeNextScheduleIso(sched.interval, nowMs);
+        sched.nextRunAt = computeNextScheduleIso(sched, nowMs);
         changed = true;
       }
     }
   } else if (changed && sched.enabled) {
-    sched.nextRunAt = computeNextScheduleIso(sched.interval, nowMs);
+    sched.nextRunAt = computeNextScheduleIso(sched, nowMs);
+  }
+
+  // Hourly market & news wire sync onto tracked blog posts + live {{token}} variables
+  if (sched.hourlyNewsSync !== false) {
+    const lastNewsMs = sched.lastNewsSyncAt ? new Date(sched.lastNewsSyncAt).getTime() : 0;
+    if (!lastNewsMs || nowMs - lastNewsMs >= 3600 * 1000) {
+      try {
+        await syncNewsToTrackedBlogs();
+        sched.lastNewsSyncAt = new Date().toISOString();
+        changed = true;
+      } catch {
+        // non-fatal
+      }
+    }
   }
 
   const savedSched = changed ? await saveBlogSchedulerConfig(sched) : sched;

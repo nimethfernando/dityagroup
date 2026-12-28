@@ -3,6 +3,7 @@
 import React from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
+import { BlogLink } from '@/components/blog/BlogLink';
 import SafeImage from '@/components/SafeImage';
 import {
   Check,
@@ -973,9 +974,8 @@ export default function HomeClient({ content, latestBlogs }: HomeClientProps) {
                 className="bg-white dark:bg-[#061A17] rounded-3xl border border-gray-200/80 dark:border-white/10 overflow-hidden shadow-sm hover:shadow-2xl transition-all duration-300 flex flex-col justify-between group hover:-translate-y-1"
               >
                 <div>
-                  <Link
+                  <BlogLink
                     href={`/blog/${b.slug}`}
-                    prefetch={true}
                     className="block relative h-48 w-full overflow-hidden bg-gray-100 dark:bg-white/5 cursor-pointer"
                   >
                     <SafeImage
@@ -990,12 +990,12 @@ export default function HomeClient({ content, latestBlogs }: HomeClientProps) {
                         {b.category || 'Ditya Astroverse'}
                       </span>
                     </div>
-                  </Link>
+                  </BlogLink>
                   <div className="p-7 space-y-3">
                     <h3 className="text-lg font-bold text-[#041614] dark:text-white group-hover:text-[#059669] dark:group-hover:text-emerald-400 transition-colors line-clamp-2">
-                      <Link href={`/blog/${b.slug}`} prefetch={true}>
+                      <BlogLink href={`/blog/${b.slug}`}>
                         {b.title}
-                      </Link>
+                      </BlogLink>
                     </h3>
                     <p className="text-xs text-gray-500 dark:text-gray-300 leading-relaxed line-clamp-3">
                       {b.excerpt}
@@ -1003,14 +1003,13 @@ export default function HomeClient({ content, latestBlogs }: HomeClientProps) {
                   </div>
                 </div>
                 <div className="px-7 pb-6 pt-3 border-t border-gray-100 dark:border-white/10 flex items-center justify-between">
-                  <Link
+                  <BlogLink
                     href={`/blog/${b.slug}`}
-                    prefetch={true}
                     className="inline-flex items-center space-x-2 text-xs font-bold text-[#059669] dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 py-1.5 px-3 -ml-3 rounded-lg hover:bg-emerald-50 dark:hover:bg-white/5 active:scale-95 transition-all duration-200 uppercase tracking-wider group/link cursor-pointer"
                   >
                     <span>Read More</span>
                     <ArrowRight className="w-3.5 h-3.5 group-hover/link:translate-x-1 transition-transform" />
-                  </Link>
+                  </BlogLink>
                 </div>
               </article>
             ))}

@@ -15,6 +15,7 @@ import {
   User,
   Wand2,
   Trash2,
+  ExternalLink,
 } from 'lucide-react';
 import AdminImageUpload from '@/components/admin/AdminImageUpload';
 import BlogArticleBody from '@/components/blog/BlogArticleBody';
@@ -31,6 +32,7 @@ export interface BlogDraftSeed {
   excerpt: string;
   content: string;
   takeaways?: string[];
+  faqs?: { question: string; answer: string }[];
   category: string;
   readTime: string;
   authorName: string;
@@ -181,6 +183,7 @@ export default function BlogEditorPreviewModal({
         excerpt: excerpt.trim() || content.trim().slice(0, 180),
         content: content.trim(),
         takeaways: parsedTakeaways,
+        ...(Array.isArray(draft.faqs) && draft.faqs.length > 0 ? { faqs: draft.faqs } : {}),
         category: finalCategory,
         readTime: readTime.trim() || '5 min read',
         authorName: authorName.trim() || 'Ditya Editorial Team',
@@ -627,6 +630,18 @@ export default function BlogEditorPreviewModal({
             >
               Cancel
             </button>
+            {draft.id && slug && (
+              <a
+                href={`/blog/${encodeURIComponent(slug)}${published ? '' : '?preview=true'}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-2 rounded-xl border border-gray-200 bg-white hover:bg-gray-100 text-[11px] font-bold text-[#059669] inline-flex items-center gap-1"
+                title={published ? 'Open live post' : 'Open shareable admin draft URL (?preview=true)'}
+              >
+                <span>{published ? 'View Live' : 'Draft URL (?preview=true)'}</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">

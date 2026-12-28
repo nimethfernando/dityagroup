@@ -9,6 +9,7 @@ import BlogEditorPreviewModal, {
 import OneClickBlogPublisher from '@/components/admin/blog/OneClickBlogPublisher';
 import AiQaStudioPanel from '@/components/admin/blog/AiQaStudioPanel';
 import BlogSchedulerPanel from '@/components/admin/blog/BlogSchedulerPanel';
+import BlogIntegrationsTokensPanel from '@/components/admin/blog/BlogIntegrationsTokensPanel';
 import {
   AdminBlogItem,
   DEFAULT_BLOG_CATEGORIES,
@@ -34,9 +35,10 @@ import {
   KeyRound,
   Globe,
   FileText,
+  Newspaper,
 } from 'lucide-react';
 
-type StudioTab = 'library' | 'one-click' | 'qa' | 'scheduler';
+type StudioTab = 'library' | 'one-click' | 'qa' | 'scheduler' | 'integrations';
 type StatusFilter = 'ALL' | 'PUBLISHED' | 'DRAFT' | 'FEATURED';
 
 const EMPTY_DRAFT: BlogDraftSeed = {
@@ -101,6 +103,17 @@ export default function AdminBlogsPage() {
 
   useEffect(() => {
     fetchBlogs();
+    if (typeof window !== 'undefined') {
+      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      if (
+        tabParam === 'one-click' ||
+        tabParam === 'qa' ||
+        tabParam === 'scheduler' ||
+        tabParam === 'integrations'
+      ) {
+        setActiveTab(tabParam);
+      }
+    }
   }, []);
 
   const showSuccess = (message: string) => {
@@ -369,6 +382,19 @@ export default function AdminBlogsPage() {
           >
             <Clock className="w-4 h-4" />
             <span>Auto-Post Scheduler</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('integrations')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-2 transition-all cursor-pointer ${
+              activeTab === 'integrations'
+                ? 'bg-[#059669] text-white shadow-md shadow-emerald-600/20'
+                : 'text-gray-600 hover:bg-emerald-50 hover:text-[#041614]'
+            }`}
+          >
+            <Newspaper className="w-4 h-4" />
+            <span>News &amp; {'{{Tokens}}'}</span>
           </button>
         </div>
 
@@ -691,6 +717,14 @@ export default function AdminBlogsPage() {
               showSuccess(msg);
               fetchBlogs();
             }}
+            onError={showError}
+          />
+        )}
+
+        {/* TAB 5: Market Providers, RSS News Wire & Dynamic {{Tokens}} */}
+        {activeTab === 'integrations' && (
+          <BlogIntegrationsTokensPanel
+            onSuccess={showSuccess}
             onError={showError}
           />
         )}

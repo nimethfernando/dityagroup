@@ -13,6 +13,7 @@ import {
   Save,
   ExternalLink,
   RefreshCw,
+  Newspaper,
 } from 'lucide-react';
 import type { BlogSchedulerConfig, SchedulerInterval } from '@/lib/aiStorage';
 
@@ -22,12 +23,25 @@ interface BlogSchedulerPanelProps {
   onError: (message: string) => void;
 }
 
-const INTERVAL_OPTIONS: { value: SchedulerInterval; label: string }[] = [
-  { value: '6h', label: 'Every 6 Hours' },
-  { value: '12h', label: 'Every 12 Hours' },
-  { value: '24h', label: 'Every 24 Hours (Daily)' },
-  { value: '48h', label: 'Every 48 Hours' },
-  { value: 'daily_9am', label: 'Daily ~9:00 AM UTC' },
+const INTERVAL_MINUTE_PRESETS: { minutes: number; interval: SchedulerInterval; label: string }[] = [
+  { minutes: 5, interval: 'custom', label: 'Every 5 Minutes' },
+  { minutes: 15, interval: 'custom', label: 'Every 15 Minutes' },
+  { minutes: 30, interval: 'custom', label: 'Every 30 Minutes' },
+  { minutes: 60, interval: 'custom', label: 'Every 1 Hour' },
+  { minutes: 360, interval: '6h', label: 'Every 6 Hours' },
+  { minutes: 720, interval: '12h', label: 'Every 12 Hours' },
+  { minutes: 1440, interval: '24h', label: 'Every 24 Hours (Daily)' },
+  { minutes: 2880, interval: '48h', label: 'Every 48 Hours' },
+  { minutes: 10080, interval: 'custom', label: 'Weekly (10,080 Min)' },
+];
+
+const TIMEZONE_OPTIONS: { offset: number; label: string }[] = [
+  { offset: 330, label: 'India Standard Time (UTC+05:30)' },
+  { offset: 0, label: 'UTC (Greenwich Mean Time)' },
+  { offset: 240, label: 'Dubai / UAE (UTC+04:00)' },
+  { offset: 480, label: 'Singapore / Asia (UTC+08:00)' },
+  { offset: -300, label: 'US Eastern (UTC-05:00)' },
+  { offset: -480, label: 'US Pacific (UTC-08:00)' },
 ];
 
 export default function BlogSchedulerPanel({
@@ -38,11 +52,17 @@ export default function BlogSchedulerPanel({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [runningNow, setRunningNow] = useState(false);
+  const [syncingNews, setSyncingNews] = useState(false);
   const [addingQueue, setAddingQueue] = useState(false);
 
   const [config, setConfig] = useState<BlogSchedulerConfig | null>(null);
   const [enabled, setEnabled] = useState(false);
+  const [scheduleMode, setScheduleMode] = useState<'interval' | 'daily_times'>('interval');
   const [interval, setIntervalVal] = useState<SchedulerInterval>('24h');
+  const [intervalMinutes, setIntervalMinutes] = useState<number>(1440);
+  const [dailyTimesText, setDailyTimesText] = useState<string>('09:00');
+  const [timezoneOffsetMinutes, setTimezoneOffsetMinutes] = useState<number>(330);
+  const [hourlyNewsSync, setHourlyNewsSync] = useState<boolean>(true);
   const [defaultCategory, setDefaultCategory] = useState('Business & Wealth');
   const [publishMode, setPublishMode] = useState<'publish' | 'draft'>('publish');
   const [topicsPoolText, setTopicsPoolText] = useState('');
@@ -56,7 +76,22 @@ export default function BlogSchedulerPanel({
   const hydrateConfig = (cfg: BlogSchedulerConfig) => {
     setConfig(cfg);
     setEnabled(Boolean(cfg.enabled));
+    setScheduleMode(cfg.scheduleMode === 'daily_times' ? 'daily_times' : 'interval');
     setIntervalVal(cfg.interval || '24h');
+    setIntervalMinutes(
+      typeof cfg.intervalMinutes === 'number' && cfg.intervalMinutes >= 5
+        ? cfg.intervalMinutes
+        : 1440
+    );
+    setDailyTimesText(
+      Array.isArray(cfg.dailyTimes) && cfg.dailyTimes.length > 0
+        ? cfg.dailyTimes.join(', ')
+        : '09:00'
+    );
+    setTimezoneOffsetMinutes(
+      typeof cfg.timezoneOffsetMinutes === 'number' ? cfg.timezoneOffsetMinutes : 330
+    );
+    setHourlyNewsSync(cfg.hourlyNewsSync !== false);
     setDefaultCategory(cfg.defaultCategory || 'Business & Wealth');
     setPublishMode(cfg.publishMode === 'draft' ? 'draft' : 'publish');
     setTopicsPoolText(
@@ -91,12 +126,22 @@ export default function BlogSchedulerPanel({
         .split('\n')
         .map((line) => line.trim())
         .filter(Boolean);
+      const parsedDailyTimes = dailyTimesText
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => /^\d{1,2}:\d{2}$/.test(s));
+      const clampedMins = Math.max(5, Math.min(10080, Number(intervalMinutes) || 1440));
       const res = await fetch('/api/admin/blogs/scheduler', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           enabled: typeof overrideEnabled === 'boolean' ? overrideEnabled : enabled,
           interval,
+          scheduleMode,
+          intervalMinutes: clampedMins,
+          dailyTimes: parsedDailyTimes.length > 0 ? parsedDailyTimes : ['09:00'],
+          timezoneOffsetMinutes,
+          hourlyNewsSync,
           defaultCategory,
           publishMode,
           autoTopicsPool: pool,
@@ -114,6 +159,28 @@ export default function BlogSchedulerPanel({
       onError('Network error while saving schedule.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSyncNewsClick = async () => {
+    setSyncingNews(true);
+    try {
+      const res = await fetch('/api/admin/blogs/sync-news', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        await loadScheduler();
+        onPublished(json.message || 'Synced live market news wire.');
+      } else {
+        onError(json.message || 'News sync failed.');
+      }
+    } catch {
+      onError('Network error during news sync.');
+    } finally {
+      setSyncingNews(false);
     }
   };
 
@@ -254,22 +321,124 @@ export default function BlogSchedulerPanel({
           </div>
 
           <div className="space-y-3">
+            {/* Schedule Mode Switch */}
             <div>
               <label className="block text-[11px] font-bold text-gray-600 uppercase tracking-wider mb-1">
-                Posting Frequency
+                Schedule Mode
               </label>
-              <select
-                value={interval}
-                onChange={(e) => setIntervalVal(e.target.value as SchedulerInterval)}
-                className="w-full px-3 py-2 text-xs font-semibold border border-gray-300 rounded-xl focus:outline-none focus:border-[#059669] bg-white"
-              >
-                {INTERVAL_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-gray-100">
+                <button
+                  type="button"
+                  onClick={() => setScheduleMode('interval')}
+                  className={`py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    scheduleMode === 'interval'
+                      ? 'bg-[#041614] text-white shadow-xs'
+                      : 'text-gray-600 hover:text-[#041614]'
+                  }`}
+                >
+                  Fixed Interval (5m – 7d)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScheduleMode('daily_times')}
+                  className={`py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    scheduleMode === 'daily_times'
+                      ? 'bg-[#059669] text-white shadow-xs'
+                      : 'text-gray-600 hover:text-[#041614]'
+                  }`}
+                >
+                  Daily Specific Times
+                </button>
+              </div>
             </div>
+
+            {scheduleMode === 'interval' ? (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-600 uppercase tracking-wider mb-1">
+                    Interval Preset
+                  </label>
+                  <select
+                    value={String(intervalMinutes)}
+                    onChange={(e) => {
+                      const mins = Number(e.target.value);
+                      const found = INTERVAL_MINUTE_PRESETS.find((p) => p.minutes === mins);
+                      setIntervalMinutes(mins);
+                      setIntervalVal(found ? found.interval : 'custom');
+                    }}
+                    className="w-full px-3 py-2 text-xs font-semibold border border-gray-300 rounded-xl focus:outline-none focus:border-[#059669] bg-white"
+                  >
+                    {INTERVAL_MINUTE_PRESETS.map((opt) => (
+                      <option key={opt.minutes} value={String(opt.minutes)}>
+                        {opt.label}
+                      </option>
+                    ))}
+                    {!INTERVAL_MINUTE_PRESETS.some((p) => p.minutes === intervalMinutes) && (
+                      <option value={String(intervalMinutes)}>
+                        Custom ({intervalMinutes} min)
+                      </option>
+                    )}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-600 uppercase tracking-wider mb-1">
+                    Exact Minutes (5–10080)
+                  </label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={10080}
+                    value={intervalMinutes}
+                    onChange={(e) => {
+                      setIntervalMinutes(Number(e.target.value));
+                      setIntervalVal('custom');
+                    }}
+                    className="w-full px-3 py-2 text-xs font-semibold border border-gray-300 rounded-xl focus:outline-none focus:border-[#059669]"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-600 uppercase tracking-wider mb-1">
+                    Daily Times (24h, Comma-Separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={dailyTimesText}
+                    onChange={(e) => setDailyTimesText(e.target.value)}
+                    placeholder="09:00, 18:30"
+                    className="w-full px-3 py-2 text-xs font-mono border border-gray-300 rounded-xl focus:outline-none focus:border-[#059669]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-600 uppercase tracking-wider mb-1">
+                    Timezone
+                  </label>
+                  <select
+                    value={String(timezoneOffsetMinutes)}
+                    onChange={(e) => setTimezoneOffsetMinutes(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-xs font-semibold border border-gray-300 rounded-xl focus:outline-none focus:border-[#059669] bg-white"
+                  >
+                    {TIMEZONE_OPTIONS.map((tz) => (
+                      <option key={tz.offset} value={String(tz.offset)}>
+                        {tz.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+
+            <label className="flex items-center gap-2 text-xs font-semibold text-[#041614] cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={hourlyNewsSync}
+                onChange={(e) => setHourlyNewsSync(e.target.checked)}
+                className="w-4 h-4 accent-[#059669] rounded cursor-pointer"
+              />
+              <span>Auto-sync Finnhub / Alpha Vantage / RSS news wire every hour</span>
+            </label>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -339,6 +508,17 @@ export default function BlogSchedulerPanel({
                 {runningNow ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
                 <span>Run Due Now</span>
               </button>
+
+              <button
+                type="button"
+                onClick={handleSyncNewsClick}
+                disabled={syncingNews}
+                className="py-2.5 px-3.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-[#059669] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                title="Sync Yahoo/Finnhub/AlphaVantage headlines now"
+              >
+                {syncingNews ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Newspaper className="w-3.5 h-3.5" />}
+                <span>Sync News</span>
+              </button>
             </div>
           </div>
 
@@ -350,7 +530,7 @@ export default function BlogSchedulerPanel({
               </code>
             </div>
             <div>
-              <p className="font-bold text-gray-700">Recommended Hostinger hPanel Cron Command (Custom):</p>
+              <p className="font-bold text-gray-700">Recommended Hostinger hPanel Cron Command (* * * * * or Hourly):</p>
               <code className="block px-2.5 py-1.5 rounded-lg bg-gray-100 text-[#041614] font-mono text-[10px] break-all mt-1">
                 /usr/bin/curl -sS -m 45 -X POST &quot;https://dityagroup.com/api/cron/publish-scheduled&quot; &gt; /dev/null 2&gt;&amp;1
               </code>

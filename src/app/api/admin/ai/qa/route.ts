@@ -2,12 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { requireAdminSession } from '@/lib/adminAuth';
 import { prisma } from '@/lib/prisma';
-import { getAIConfig } from '@/lib/aiStorage';
+import { getAIConfig, getIntegrationsConfig, saveBlogExtendedMeta } from '@/lib/aiStorage';
 import {
   extractCleanBlogSubject,
   generateCoverWithSmartFallback,
   generateQaAnswerWithFallback,
   generateQaQuestionsWithFallback,
+  interpolateBlogTokens,
 } from '@/lib/aiClient';
 import { deduplicateBlogSlug, encodeTakeaways } from '@/lib/blogAiServer';
 import { invalidateBlogCache } from '@/lib/getBlogs';
@@ -102,10 +103,24 @@ export async function POST(req: NextRequest) {
         `Need personalized 1-on-1 clarity around ${cleanSubject}? Contact our senior advisory team at groupditya@gmail.com to book your private consultation.`
       );
 
-      const content = sections.join('\n\n');
+      const integrations = await getIntegrationsConfig();
+      const rawContent = sections.join('\n\n');
+      const content = interpolateBlogTokens(rawContent, integrations.tokens);
       const words = content.split(/\s+/).filter(Boolean).length;
       const readTime = `${Math.max(3, Math.min(15, Math.round(words / 180) || 5))} min read`;
-      const excerpt = `Practical client questions and clear answers on ${cleanSubject} curated into a single actionable guide by Ditya Group.`;
+      const excerpt = interpolateBlogTokens(
+        `Practical client questions and clear answers on ${cleanSubject} curated into a single actionable guide by Ditya Group.`,
+        integrations.tokens
+      );
+      const faqs = qaItems.map((qa) => ({
+        question: interpolateBlogTokens(String(qa.question || '').trim(), integrations.tokens),
+        answer: interpolateBlogTokens(
+          [String(qa.shortAnswer || '').trim(), String(qa.detailedAnswer || '').trim()]
+            .filter(Boolean)
+            .join('\n\n'),
+          integrations.tokens
+        ),
+      }));
 
       let image = customImageUrl;
       if (!image) {
@@ -135,6 +150,7 @@ export async function POST(req: NextRequest) {
             authorName: 'Ditya Group Editorial',
             excerpt,
             takeaways,
+            faqs,
             content,
             image,
             published: false,
@@ -160,6 +176,8 @@ export async function POST(req: NextRequest) {
         },
       });
 
+      await saveBlogExtendedMeta(created.slug, { faqs }).catch(() => {});
+
       if (isPub) {
         invalidateBlogCache(created.slug);
         try {
@@ -177,7 +195,7 @@ export async function POST(req: NextRequest) {
         message: isPub
           ? `Q&A Guide published live to /blog/${created.slug}!`
           : 'Q&A Guide saved to Drafts.',
-        data: { ...created, takeaways },
+        data: { ...created, takeaways, faqs },
       });
     }
 
